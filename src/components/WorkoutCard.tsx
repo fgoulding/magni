@@ -754,7 +754,6 @@ export function WorkoutCard({
                     <button type="button" disabled={saving} onClick={() => discardSetChanges(set)} className="touch-target mt-2 w-full rounded-xl border border-line bg-surface px-2 text-sm font-semibold text-muted">Use saved values</button>
                     <button type="button" aria-label={`Keep my set ${number} edits`} disabled={saving} onClick={() => keepSetChanges(set)} className="touch-target mt-2 w-full rounded-xl border border-line bg-surface px-2 text-sm font-semibold text-muted">Keep my edits</button>
                   </div> : null}
-                  {pending && !rowSaving && draft?.intent !== "undo" ? <button type="button" aria-label={`Discard set ${number} changes`} onClick={() => discardSetChanges(set)} className="touch-target mt-1 w-full rounded-xl px-3 py-2 text-sm font-semibold text-muted">Discard changes</button> : null}
                 </SetLogRow>;
             };
             return <ExerciseLogCard key={groupKey(group)} name={groupExerciseNames(group).join(" + ")} expandedName={group.supersetGroup ? `Superset ${group.supersetGroup}` : undefined} saved={savedCount} total={group.sets.reduce((sum, set) => sum + Math.max(1, set.sets), 0)} status={status}

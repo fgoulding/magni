@@ -30,10 +30,18 @@ export function dateKeyInZone(date: Date, timeZone: string): string {
   return `${value("year")}-${value("month")}-${value("day")}`;
 }
 
-/** Monday-start civil week, shared by Calendar and Progress. */
+/** Monday-start civil week for Progress aggregation. */
 export function mondayWeekStartKey(dateKey: string): string {
   const date = parseDateKey(dateKey);
   if (!date) throw new Error("Invalid calendar date");
   date.setDate(date.getDate() - ((date.getDay() + 6) % 7));
+  return toLocalDateKey(date);
+}
+
+/** Sunday-start civil week for Calendar display and navigation. */
+export function sundayWeekStartKey(dateKey: string): string {
+  const date = parseDateKey(dateKey);
+  if (!date) throw new Error("Invalid calendar date");
+  date.setDate(date.getDate() - date.getDay());
   return toLocalDateKey(date);
 }

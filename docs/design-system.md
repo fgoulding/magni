@@ -216,7 +216,9 @@ only; Saved and exceptional states remain visible. Unsaved checks use neutral
 outlined styling, with green and visible Saved feedback after acknowledgement.
 The same fixed-size check saves and unlogs a
 set: green and pressed after acknowledgement, with an accessible Undo action
-name. Do not replace the icon with text or change its width. Editing a saved row
+name. Do not replace the icon with text or change its width. Routine set editing has
+no Discard changes button: correct the input and use the save check. Keep explicit
+conflict-recovery choices when values differ from the server. Editing a saved row
 shows Save and a secondary Undo icon together. At normal phone sizes, inputs and actions share
 one line. Keep the controls mounted across state changes to preserve focus.
 Fields and actions
@@ -236,7 +238,7 @@ Label planned reps/load as Target to distinguish them from the editable actuals.
 Keep special roles explicit: Warm-up target, Top-set target, Back-off target and
 AMRAP target.
 
-**Calendar:** Week is the default, with workout names and quiet status symbols.
+**Calendar:** Week is the default, running Sunday–Saturday, with workout names and quiet status symbols.
 Started workouts appear on their saved training date. Starting from Calendar
 follows that date while preserving Week/Month mode and the selected workout.
 Keep Move available for scheduled and unfinished workouts in both the weekly

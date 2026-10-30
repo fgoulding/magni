@@ -253,17 +253,20 @@ describe("custom workout set logging and draft recovery", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Enter whole reps");
   });
 
-  it("can discard pending changes without logging an untouched set", async () => {
-    const save = vi.fn();
-    mockServer(session(), save);
+  it.each([false, true])("lets lifters correct weight directly without a discard action (saved: %s)", async (logged) => {
+    const save = vi.fn().mockResolvedValue(response({ success: true }));
+    mockServer(session(logged), save);
     await renderResumedWorkout();
-    await screen.findByRole("spinbutton", { name: "Row set 1 reps" });
-    edit("Row set 1 reps", "9");
-    fireEvent.click(await screen.findByRole("button", { name: "Discard set 1 changes" }));
-    expect(screen.getByRole("spinbutton", { name: "Row set 1 reps" })).toHaveValue(12);
-    expect(screen.getByRole("button", { name: "Save set 1" })).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByRole("button", { name: "Finish Workout" })).toBeEnabled();
+    edit("Row set 1 weight (lb)", "42.5");
+    expect(screen.queryByRole("button", { name: /Discard set/ })).not.toBeInTheDocument();
+    edit("Row set 1 weight (lb)", "40");
+    expect(screen.getByRole("spinbutton", { name: "Row set 1 weight (lb)" })).toHaveValue(40);
     expect(save).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Save set 1" })).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(screen.getByRole("button", { name: "Save set 1" }));
+    await expectSetSaved(1);
+    expect(JSON.parse(save.mock.calls[0][1].body)).toEqual({ setId: 1, actualReps: logged ? 10 : 12, actualWeight: 40,
+      expectedActual: logged ? { reps: 10, weight: 40 } : { reps: null, weight: null } });
   });
 
   it("shows bodyweight plus added kg and counts only acknowledged added load", async () => {

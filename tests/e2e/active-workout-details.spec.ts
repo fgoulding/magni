@@ -51,7 +51,10 @@ test("copied workout guidance stays available without crowding superset logging"
   await expect(group).toContainText("Unsaved changes");
   await group.getByRole("button", { name: "Expand Barbell back squat + One-arm dumbbell row · Superset A", exact: true }).click();
   await expect(weight).toHaveValue("175.5");
-  await group.getByRole("button", { name: "Discard set 1a changes", exact: true }).click();
+  await expect(group.getByRole("button", { name: /Discard set/ })).toHaveCount(0);
+  await weight.fill("0");
+  await expect(weight).toHaveValue("0");
+  await expect(group.getByRole("button", { name: "Save set 1a", exact: true })).toBeEnabled();
   for (const [width, height, fontSize, theme] of [[375, 629, 16, "light"], [393, 659, 16, "dark"], [375, 812, 20, "dark"]] as const) {
     await page.setViewportSize({ width, height });
     await page.evaluate(({ fontSize, theme }) => {

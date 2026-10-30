@@ -10,7 +10,7 @@ async function fixture(page:Page) {
   }
   expect((await page.request.put(`/api/programs/${program.id}`,{data:{scheduleWeekdays:[0,1,2,3,4,5,6],startDate:"2090-06-05"}})).ok()).toBe(true);
   await page.goto("/calendar?month=2090-06&date=2090-06-05");
-  await expect(page.getByRole("heading",{name:"Jun 5 – Jun 11",exact:true})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"Jun 4 – Jun 10",exact:true})).toBeVisible();
 }
 // The global Undo control was intentionally removed. Reset independent UI cases
 // through the existing API, retaining its durable-operation regression coverage.
@@ -134,7 +134,7 @@ test("Calendar Add returns to the selected week and departure scroll",async({pag
   // Normal phone calendars fit without scrolling. Enlarged text supplies a real
   // scrollable page while preserving the return-to-departure-position coverage.
   await page.evaluate(()=>{document.documentElement.style.fontSize="32px";});
-  const add=page.getByRole("link",{name:"Add workout on 2090-06-11"});
+  const add=page.getByRole("link",{name:"Add workout on 2090-06-10"});
   await add.scrollIntoViewIfNeeded();
   // Hydration can reveal the iPhone install hint after scrolling into view.
   // Capture the actual departure tap, including any browser click positioning.
@@ -144,7 +144,7 @@ test("Calendar Add returns to the selected week and departure scroll",async({pag
   expect(recorded).not.toBeNull();
   const before=Number(recorded);
   if(info.project.name==="mobile-safari")expect(before).toBeGreaterThan(0);
-  await expect(page.getByLabel("Workout date",{exact:true})).toHaveValue("2090-06-11");
+  await expect(page.getByLabel("Workout date",{exact:true})).toHaveValue("2090-06-10");
   await page.getByRole("link",{name:"Back to Calendar"}).click();
   await expect(page).toHaveURL(returnTo);
   await expect.poll(async()=>Math.abs(await page.evaluate(()=>window.scrollY)-before)).toBeLessThan(3);
@@ -152,29 +152,29 @@ test("Calendar Add returns to the selected week and departure scroll",async({pag
 
 test("Calendar repeat keeps the original and returns from the new workout to its source week",async({page})=>{
   await fixture(page);
-  const created=await page.request.post("/api/sessions",{data:{name:"Sunday extra",date:"2090-06-11",newWorkout:true,requestKey:crypto.randomUUID()}});
+  const created=await page.request.post("/api/sessions",{data:{name:"Saturday extra",date:"2090-06-10",newWorkout:true,requestKey:crypto.randomUUID()}});
   expect(created.ok()).toBe(true);const session=await created.json();
   const added=await page.request.post(`/api/sessions/${session.id}/sets`,{data:{name:"Row",sets:1,reps:10,weight:40,requestKey:crypto.randomUUID()}});
   expect(added.ok()).toBe(true);const set=(await added.json()).sets[0];
   expect((await page.request.put(`/api/sessions/${session.id}/sets`,{data:{setId:set.id,actualReps:10,actualWeight:40}})).ok()).toBe(true);
   expect((await page.request.patch(`/api/sessions/${session.id}`)).ok()).toBe(true);
   await page.reload();
-  await page.locator('[data-calendar-date="2090-06-11"]').locator("article a").click();
+  await page.locator('[data-calendar-date="2090-06-10"]').locator("article a").click();
   const dialog=page.getByRole("dialog");
   await expect(dialog.getByText(/400 lb/).first()).toBeVisible();
-  await dialog.getByLabel("Repeat workout date").fill("2090-06-12");
+  await dialog.getByLabel("Repeat workout date").fill("2090-06-11");
   const before=await page.evaluate(()=>window.scrollY);
   await dialog.getByRole("button",{name:"Repeat workout",exact:true}).click();
   await expect(page).toHaveURL(/\/workouts\/\d+\?returnTo=/);
   const repeatedId=Number(new URL(page.url()).pathname.split("/").at(-1));
   expect(repeatedId).not.toBe(session.id);
   await page.getByRole("link",{name:"Back to Calendar"}).click();
-  await expect(page).toHaveURL("/calendar?month=2090-06&date=2090-06-11");
+  await expect(page).toHaveURL("/calendar?month=2090-06&date=2090-06-10");
   await expect.poll(async()=>Math.abs(await page.evaluate(()=>window.scrollY)-before)).toBeLessThan(3);
   const original=await(await page.request.get(`/api/sessions/${session.id}`)).json();
   expect(original.status).toBe("completed");expect(original.sets[0].actual_reps).toBe(10);
   await page.getByRole("link",{name:"Next week",exact:true}).click();
-  await page.locator('[data-calendar-date="2090-06-12"]').locator("article a").click();
+  await page.locator('[data-calendar-date="2090-06-11"]').locator("article a").click();
   await page.getByRole("link",{name:"Resume workout",exact:true}).click();
   await expect(page).toHaveURL(new RegExp(`/workouts/${repeatedId}\\?returnTo=`));
 });
@@ -190,8 +190,15 @@ test("Week uses one compact header and opens workout details, with a separate Mo
   await expect(lower.getByText("Scheduled",{exact:true})).toHaveCount(0);
   await expect(lower.getByRole("heading",{name:"Lower",exact:true})).toBeVisible();
   await expect(page.getByRole("heading", {name:"Week", exact:true})).toHaveCount(0);
-  const heading=page.getByRole("heading", {name:"Jun 5 – Jun 11", exact:true});
+  const heading=page.getByRole("heading", {name:"Jun 4 – Jun 10", exact:true});
   await expect(heading).toBeVisible();
+  const weekDays=page.locator("[data-calendar-date]");
+  await expect(weekDays).toHaveCount(7);
+  expect(await weekDays.evaluateAll(days=>days.map(day=>day.getAttribute("data-calendar-date")))).toEqual([
+    "2090-06-04", "2090-06-05", "2090-06-06", "2090-06-07", "2090-06-08", "2090-06-09", "2090-06-10",
+  ]);
+  await expect(weekDays.first().locator("time")).toHaveAttribute("aria-label", "Sun, Jun 4");
+  await expect(weekDays.last().locator("time")).toHaveAttribute("aria-label", "Sat, Jun 10");
   await expect(page.getByRole("button", {name:"Undo last change", exact:true})).toHaveCount(0);
   await expect(page.getByRole("button", {name:"Select workouts", exact:true})).toHaveCount(0);
   const headingBox=(await heading.boundingBox())!, switcherBox=(await switcher.boundingBox())!;
@@ -211,6 +218,9 @@ test("Week uses one compact header and opens workout details, with a separate Mo
   await lower.getByRole("button",{name:"More options for Lower"}).click();
   await page.getByRole("dialog").getByRole("button",{name:"Move",exact:true}).click();
   await expect(page.getByRole("dialog").getByRole("button",{name:"Tue, Jun 6",exact:true})).toBeVisible();
+  await expect(page.getByRole("dialog").getByRole("button",{name:"Sun, Jun 4",exact:true})).toBeVisible();
+  await expect(page.getByRole("dialog").getByRole("button",{name:"Sat, Jun 10",exact:true})).toBeVisible();
+  await expect(page.getByRole("dialog").getByRole("button",{name:"Sun, Jun 11",exact:true})).toHaveCount(0);
   await page.getByRole("button",{name:"Close calendar action"}).click();
   await page.reload();
   await expect(page.getByRole("link",{name:"Expand details",exact:true})).toHaveCount(0);
@@ -244,9 +254,14 @@ test("Week uses one compact header and opens workout details, with a separate Mo
     return button.getBoundingClientRect().right-(card.getBoundingClientRect().right-parseFloat(getComputedStyle(card).paddingRight));
   })).toBeLessThanOrEqual(1);
   await page.screenshot({path:info.outputPath("calendar-week-actions-dark-large.png"),fullPage:true,animations:"disabled"});
+  await page.getByRole("link", {name:"Previous week", exact:true}).click();
+  await expect(page).toHaveURL("/calendar?month=2090-05&date=2090-05-28");
+  await expect(page.getByRole("heading", {name:"May 28 – Jun 3", exact:true})).toBeVisible();
+  await page.getByRole("link", {name:"Next week", exact:true}).click();
+  await expect(page).toHaveURL("/calendar?month=2090-06&date=2090-06-04");
   await page.goto("/calendar?month=2090-06&date=2090-06-30");
   await page.getByRole("link", {name:"Next week", exact:true}).click();
-  await expect(page).toHaveURL("/calendar?month=2090-07&date=2090-07-03");
+  await expect(page).toHaveURL("/calendar?month=2090-07&date=2090-07-02");
   await switcher.getByRole("link", {name:"Month", exact:true}).click();
   await expect(page.getByRole("heading", {name:"July 2090", exact:true})).toBeVisible();
   await switcher.getByRole("link",{name:"Week",exact:true}).click();
@@ -254,6 +269,9 @@ test("Week uses one compact header and opens workout details, with a separate Mo
   const todayDate=new URL((await today.getAttribute("href"))!,page.url()).searchParams.get("date");
   await today.click();
   await expect(page.locator(`[data-calendar-date="${todayDate}"]`)).toBeVisible();
+  const todayWeekStart=new Date(`${todayDate}T12:00:00Z`);
+  todayWeekStart.setUTCDate(todayWeekStart.getUTCDate()-todayWeekStart.getUTCDay());
+  await expect(weekDays.first()).toHaveAttribute("data-calendar-date",todayWeekStart.toISOString().slice(0,10));
   await goToTab(page,"Today");
   await goToTab(page,"Calendar");
   await expect(page.getByRole("heading",{name:"Week",exact:true})).toHaveCount(0);

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dateKeyInZone, mondayWeekStartKey, isTimeZone, parseDateKey, todayLocalDateKey, toLocalDateKey } from "./date-key";
+import { dateKeyInZone, mondayWeekStartKey, sundayWeekStartKey, isTimeZone, parseDateKey, todayLocalDateKey, toLocalDateKey } from "./date-key";
 
 describe("date-key", () => {
   afterEach(() => {
@@ -38,4 +38,25 @@ it("uses Monday civil weeks across Sunday, year and DST boundaries", () => {
   expect(mondayWeekStartKey("2026-09-07")).toBe("2026-09-07");
   expect(mondayWeekStartKey("2027-01-01")).toBe("2026-12-28");
   expect(mondayWeekStartKey("2026-03-08")).toBe("2026-03-02");
+});
+
+
+it.each([
+  ["2026-09-06", "2026-09-06"],
+  ["2026-09-07", "2026-09-06"],
+  ["2026-09-12", "2026-09-06"],
+  ["2026-09-13", "2026-09-13"],
+  ["2026-06-01", "2026-05-31"],
+  ["2027-01-01", "2026-12-27"],
+  ["2026-03-08", "2026-03-08"],
+  ["2026-03-14", "2026-03-08"],
+  ["2026-11-01", "2026-11-01"],
+  ["2026-11-07", "2026-11-01"],
+])("starts Calendar's civil week containing %s on Sunday %s", (date, expected) => {
+  expect(sundayWeekStartKey(date)).toBe(expected);
+});
+
+it("rejects invalid dates before calculating Calendar's Sunday start", () => {
+  expect(() => sundayWeekStartKey("2026-02-30")).toThrow("Invalid calendar date");
+  expect(() => sundayWeekStartKey("not-a-date")).toThrow("Invalid calendar date");
 });

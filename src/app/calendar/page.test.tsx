@@ -248,7 +248,33 @@ describe("CalendarPage", () => {
     expect(collectAriaLabels(rendered)).not.toContain("Month navigation");
     expect(collectLinks(rendered, "Previous month")).toEqual([]);
     expect(collectLinks(rendered, "Next month")).toEqual([]);
-    expect(collectComponentProps(rendered, CalendarAgenda)[0]).toMatchObject({ weekStart: "2026-06-01", compact: true });
+    expect(collectComponentProps(rendered, CalendarAgenda)[0]).toMatchObject({ weekStart: "2026-05-31", compact: true });
+  });
+
+  it.each(["2026-05-31", "2026-06-01", "2026-06-06"])("loads Sunday through Saturday when selecting %s across a month boundary", async (date) => {
+    const userId = createUser("calendar-sunday-boundaries@example.com");
+    authenticate(userId);
+    const insert = dbModule.db.prepare("INSERT INTO sessions(user_id,date,week_number,status,day_name) VALUES (?,?,1,'completed','Quick lift')");
+    for (const day of ["2026-05-30", "2026-05-31", "2026-06-06", "2026-06-07"]) insert.run(userId, day);
+    const rendered = await calendarPage.default({ searchParams: Promise.resolve({ month: date.slice(0, 7), date }) });
+    const agenda = collectComponentProps(rendered, CalendarAgenda)[0];
+    expect(agenda.weekStart).toBe("2026-05-31");
+    expect(agenda.events.map(event => event.date)).toEqual(["2026-05-31", "2026-06-06"]);
+    expect(collectComponentProps(rendered, "h1")[0].children).toBe("May 31 – Jun 6");
+  });
+
+  it("selects the new Sunday week at the account's midnight boundary", async () => {
+    vi.useFakeTimers();
+    const userId = createUser("calendar-sunday-today@example.com");
+    authenticate(userId);
+    dbModule.db.prepare("INSERT INTO user_settings(user_id,key,value) VALUES (?, 'timezone', 'America/Los_Angeles')").run(userId);
+    vi.setSystemTime(new Date("2026-09-06T06:59:00Z"));
+    const saturday = await calendarPage.default({});
+    expect(collectComponentProps(saturday, CalendarAgenda)[0]).toMatchObject({ today: "2026-09-05", weekStart: "2026-08-30" });
+    vi.setSystemTime(new Date("2026-09-06T07:01:00Z"));
+    const sunday = await calendarPage.default({});
+    expect(collectComponentProps(sunday, CalendarAgenda)[0]).toMatchObject({ today: "2026-09-06", weekStart: "2026-09-06" });
+    expect(collectComponentProps(sunday, "h1")[0].children).toBe("Sep 6 – Sep 12");
   });
 
   it.each(["week", "month"])("resumes an active planned occurrence in %s details without changing its scheduled date", async (view) => {
@@ -272,7 +298,7 @@ describe("CalendarPage", () => {
     const rendered = await calendarPage.default({ searchParams: Promise.resolve({ month: "2026-06", view, workout: `occurrence-${occurrence.id}` }) });
     expect(collectAriaLabels(rendered)).not.toContain("In progress: Shared Strength - Lower on 2026-06-01");
     expect(collectComponentProps(rendered, CalendarAgenda)[0]).toMatchObject({
-      weekStart: "2026-05-25",
+      weekStart: "2026-05-31",
       events: expect.arrayContaining([expect.objectContaining({ occurrenceId: occurrence.id, date: "2026-05-31", status: "in_progress" })]),
     });
     expect(collectComponentProps(rendered, CalendarMoveButton)).toEqual([expect.objectContaining({ event: expect.objectContaining({ occurrenceId: occurrence.id, sessionId: session.id, sessionRevision: expect.any(Number), date: "2026-05-31", status: "in_progress" }) })]);

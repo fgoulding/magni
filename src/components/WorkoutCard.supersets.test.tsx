@@ -96,7 +96,7 @@ describe("active superset rounds", () => {
     expect(groupDisclosure(false)).toHaveTextContent("4 of 4 sets saved");
   });
 
-  it("keeps an otherwise complete superset open for newer edits and their discard until a fresh save", async () => {
+  it("keeps an otherwise complete superset open while manually correcting newer edits until a fresh save", async () => {
     const body = session(true); body.sets[3].actual_reps = null; body.sets[3].actual_weight = null;
     let resolve!: (response: Response) => void;
     const pending = new Promise<Response>(done => { resolve = done; });
@@ -106,10 +106,11 @@ describe("active superset rounds", () => {
     fireEvent.click(setAction("2b")); edit("Row set 2b reps", "7");
     await act(async () => { resolve(response({ success: true })); });
     expect(groupDisclosure()).toHaveTextContent("3 of 4 sets saved");
-    fireEvent.click(screen.getByRole("button", { name: "Discard set 2b changes" }));
-    expect(groupDisclosure()).toHaveTextContent("4 of 4 sets saved");
+    edit("Row set 2b reps", "8");
+    expect(screen.queryByRole("button", { name: /Discard set/ })).not.toBeInTheDocument();
+    expect(groupDisclosure()).toHaveTextContent("3 of 4 sets saved");
     expect(api.puts()).toHaveLength(1);
-    edit("Row set 2b reps", "6"); await logSet("2b");
+    await logSet("2b");
     expect(groupDisclosure(false)).toHaveTextContent("4 of 4 sets saved");
   });
 
@@ -213,7 +214,7 @@ describe("active superset rounds", () => {
     }
   });
 
-  it("does not collapse after an acknowledgement with newer edits, or after discarding those edits", async () => {
+  it("does not collapse after an acknowledgement with newer edits or manual correction before saving", async () => {
     let resolve!: (response: Response) => void;
     const pending = new Promise<Response>(done => { resolve = done; });
     let calls = 0;
@@ -224,11 +225,11 @@ describe("active superset rounds", () => {
     expect(disclosure()).toHaveAttribute("aria-expanded", "true");
     expect(round().getByText("1/2 saved")).toBeVisible();
     expect(screen.getByRole("spinbutton", { name: "Row set 1b reps" })).toHaveValue(7);
-    fireEvent.click(screen.getByRole("button", { name: "Discard set 1b changes" }));
+    edit("Row set 1b reps", "8");
     expect(disclosure()).toHaveAttribute("aria-expanded", "true");
-    expect(round().getByText("2/2 saved")).toBeVisible();
+    expect(round().getByText("1/2 saved")).toBeVisible();
     expect(api.puts()).toHaveLength(2);
-    edit("Row set 1b reps", "6"); await logSet("1b");
+    await logSet("1b");
     expect(disclosure(1, false)).toHaveTextContent("2/2 saved");
   });
 
@@ -488,25 +489,30 @@ describe("active superset rounds", () => {
     expect(setAction("1a", true)).toBeEnabled();
   });
 
-  it("clears a resolved row error after failed save, further editing, and discard", async () => {
-    const api = server(session(), async () => response({ error: "Could not save Squat" }, 500));
+  it("clears a resolved row error after failed save, further editing, and successful retry", async () => {
+    let fail = true;
+    const api = server(session(), async () => fail ? response({ error: "Could not save Squat" }, 500) : response({ success: true }));
     render(<WorkoutCard {...props} />); await ready();
     fireEvent.click(screen.getByRole("button", { name: "Save set 1a" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not save Squat");
     edit("Squat set 1a reps", "6");
     expect(screen.getByText("Save failed")).toBeVisible();
     expect(screen.getByRole("button", { name: "Finish Workout" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Discard set 1a changes" }));
+    expect(screen.queryByRole("button", { name: /Discard set/ })).not.toBeInTheDocument();
+    fail = false;
+    await logSet("1a");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(screen.getByRole("spinbutton", { name: "Squat set 1a reps" })).toHaveValue(8);
-    expect(setAction("1a")).toBeEnabled();
-    expect(api.puts()).toHaveLength(1);
+    expect(screen.getByRole("spinbutton", { name: "Squat set 1a reps" })).toHaveValue(6);
+    expect(setAction("1a", true)).toBeEnabled();
+    expect(api.puts()).toHaveLength(2);
   });
 
   it("retains a different member's save failure when accepting a conflicted member's saved values", async () => {
+    let rowAttempts = 0;
     server(session(), async (_url, init) => {
       if (init?.method !== "PUT") return response(session(true));
-      return JSON.parse(init.body as string).setId === 11 ? response({ error: "Changed elsewhere" }, 409) : response({ error: "Could not save Row" }, 500);
+      if (JSON.parse(init.body as string).setId === 11) return response({ error: "Changed elsewhere" }, 409);
+      return ++rowAttempts === 1 ? response({ error: "Could not save Row" }, 500) : response({ success: true });
     });
     render(<WorkoutCard {...props} />); await ready();
     fireEvent.click(screen.getByRole("button", { name: "Save set 1a" }));
@@ -518,9 +524,9 @@ describe("active superset rounds", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Could not save Row");
     expect(screen.getByText("Save failed")).toBeVisible();
     fireEvent.click(disclosure()); expect(disclosure(1, false)).toHaveTextContent("Save failed"); fireEvent.click(disclosure(1, false));
-    fireEvent.click(screen.getByRole("button", { name: "Discard set 1b changes" }));
+    await logSet("1b");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(setAction("1b")).toBeEnabled();
+    expect(screen.getByLabelText("Undo set 1b", { selector: 'button[aria-pressed="true"]' })).toBeEnabled();
   });
 
   it("does not erase an unrelated add-exercise error when resolving the last set conflict", async () => {
