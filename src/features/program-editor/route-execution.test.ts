@@ -85,6 +85,36 @@ function state(runId: number, key: string): ProgressionState {
 }
 
 describe("editor start, actual logging, completion and skip routes", () => {
+  it("finishes all 21 SBS sessions, carrying six earned max changes through the final deload", async () => {
+    const { buildSbsProgram } = await import("@/features/sbs/plan");
+    const doc = buildSbsProgram({ unit: "kg", rounding: 2.5, block: 1, startDate: "2026-12-28",
+      weekdays: [1, 3, 5], maxes: { squat: 125, bench: 100, deadlift: 180 }, loads: {} });
+    authState.userId = userId;
+    const id = crypto.randomUUID();
+    repository.saveEditorDraft({ userId, id, expectedRevision: 0, document: doc });
+    const { programId, runId } = repository.activateEditorDraft({ userId, id, expectedRevision: 1 });
+    const rows = db.prepare("SELECT * FROM workout_occurrences WHERE program_run_id=? ORDER BY slot_index").all(runId) as Occurrence[];
+    expect(rows).toHaveLength(21);
+    for (const [index, row] of rows.entries()) {
+      const session = await start(programId, row);
+      const lift = doc.weeks[row.week_number - 1].days[row.day_number - 1].exercises[0];
+      const expectedMax = lift.trainingMax * 1.005 ** (row.week_number - 1);
+      const bar = Math.round(expectedMax * lift.sets[0].load / 100 / 2.5) * 2.5;
+      expect(session.sets[0].calculated_weight).toBe(bar);
+      await log(session, session.sets.map(set => {
+        const target = JSON.parse(set.editor_json!).set;
+        return target.repMax + Number(target.role === "amrap");
+      }));
+      const response = await completeRoute.POST(request({ sessionId: session.id }), context(programId));
+      expect(response.status).toBe(200);
+      const [decision] = (await response.json()).progressionDecisions as EditorCompletionDecision[];
+      expect(decision.result.reason).toBe(row.week_number === 7 ? "fixed_deload" : "sbs_reps");
+      expect(state(runId, lift.progressionKey).trainingMax).toBeCloseTo(expectedMax * (row.week_number === 7 ? 1 : 1.005), 8);
+      expect(db.prepare("SELECT status FROM program_runs WHERE id=?").get(runId)).toEqual({ status: index === 20 ? "completed" : "active" });
+    }
+    expect(db.prepare("SELECT is_active FROM programs WHERE id=?").get(programId)).toEqual({ is_active: 0 });
+  });
+
   it("starts, logs and completes manual working-load and bodyweight prescriptions with no training max", async () => {
     const { makeFullBodySupersetProgram } = await import("./full-body-superset");
     const doc = makeFullBodySupersetProgram("2026-10-13");

@@ -262,6 +262,14 @@ inside a roughly 56px cell. Normal Week and six-row Month overviews must fit an
 iPhone 16 browser viewport without scrolling; enlarged text and open details
 may scroll normally instead of clipping content.
 
+**Ready programs** lead with the current plan, a short list of reviewed choices,
+then links to build or import a program. SBS Short fits dates, training days,
+three maxes and a collapsed week on a normal phone screen. Expand a day to
+change its accessory groups. Separate pairing from exercise identity and keep
+the start action unavailable while accessory changes are pending. Use a compact
+weight adjustment disclosure on the active main lift. Preview how many sets
+will change and distinguish the temporary weight from a new training max.
+
 **Program creation:** `/programs/editor` is a dedicated workspace designed for a
 desktop screen. At desktop widths, use a wide canvas with a week/day outline
 beside the editing panels and omit the phone bottom navigation. Keep Back to

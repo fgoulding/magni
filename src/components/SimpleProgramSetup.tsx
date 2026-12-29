@@ -15,13 +15,15 @@ const weekdays = [
   { value: 5, short: "Fri", name: "Friday" }, { value: 6, short: "Sat", name: "Saturday" }, { value: 0, short: "Sun", name: "Sunday" },
 ];
 
-export function SimpleProgramSetup({ template: initialTemplate, startDate, userId, onLock, onUnlock }: {
+export function SimpleProgramSetup({ template: initialTemplate, startDate, userId, onLock, onUnlock, standalone = false }: {
   template: ProgramTemplate;
   startDate: string;
   userId?: number;
   onLock?: () => void;
   onUnlock?: () => void;
+  standalone?: boolean;
 }) {
+  const Heading = standalone ? "h1" : "h2";
   const router = useRouter();
   const [template, setTemplate] = useState(initialTemplate);
   const [name, setName] = useState(initialTemplate.title);
@@ -45,7 +47,9 @@ export function SimpleProgramSetup({ template: initialTemplate, startDate, userI
   useEffect(() => {
     // Read browser-only recovery data after hydration. Keep actions disabled
     // until this read completes so a reload cannot start a competing attempt.
-    const frame = requestAnimationFrame(() => {
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
       try {
         const raw = storageKey ? sessionStorage.getItem(storageKey) : null;
         if (raw) {
@@ -80,7 +84,7 @@ export function SimpleProgramSetup({ template: initialTemplate, startDate, userI
       } catch { /* Storage may be unavailable; the current tab still retains its attempt. */ }
       setStorageReady(true);
     });
-    return () => cancelAnimationFrame(frame);
+    return () => { cancelled = true; };
   }, [storageKey, initialTemplate.id, onLock]);
 
   function retainAttempt() {
@@ -162,11 +166,11 @@ export function SimpleProgramSetup({ template: initialTemplate, startDate, userI
     try {
       const href = await finishProgramCreation(attempt.current);
       clearRecovery();
-      router.push(href); router.refresh();
+      router.push(standalone && destination === "program" ? "/programs" : href); router.refresh();
     } catch (cause) {
       if (cause instanceof ProgramCreationHttpError && cause.status === 410) {
         clearRecovery(); attempt.current = null; setLocked(false); setSavedDraftId(null); onUnlock?.();
-        showError("The interrupted draft was deleted. Your setup is retained; review it and choose Create program when ready.");
+        showError("The interrupted draft was deleted. Review your setup and start again when ready.");
         return;
       }
       retainAttempt();
@@ -177,7 +181,7 @@ export function SimpleProgramSetup({ template: initialTemplate, startDate, userI
 
   return <form ref={form} noValidate onSubmit={event => { event.preventDefault(); void submit("program"); }} className="flex min-w-0 flex-col gap-5">
     <section className="rounded-xl border border-brand-line bg-brand-soft p-4">
-      <h2 className="display break-words text-2xl">{template.title}</h2>
+      <Heading className="display break-words text-2xl">{template.title}</Heading>
       <p className="mt-1 text-sm font-semibold">{template.days.length} days a week{commonPairs ? ` · ${commonPairs.length} supersets a day` : ""}</p>
       {rounds && <p className="mt-1 text-sm text-muted">{rounds}</p>}
       <p className="mt-2 text-sm leading-6 text-muted">{template.description.split("\n\n")[0]}</p>
@@ -241,7 +245,7 @@ export function SimpleProgramSetup({ template: initialTemplate, startDate, userI
       </div>
     </details>
     <div className="flex flex-col gap-2">
-      <button type="submit" disabled={busy || !storageReady} className="touch-target rounded-xl bg-foreground px-4 py-3 font-semibold text-background disabled:opacity-50">{busy ? destination === "workspace" ? "Saving…" : "Creating…" : locked ? destination === "workspace" ? "Retry opening workspace" : "Retry creation" : "Create program"}</button>
+      <button type="submit" disabled={busy || !storageReady} className="touch-target rounded-xl bg-foreground px-4 py-3 font-semibold text-background disabled:opacity-50">{busy ? destination === "workspace" ? "Saving…" : "Creating…" : locked ? destination === "workspace" ? "Retry opening workspace" : "Retry creation" : standalone ? "Start program" : "Create program"}</button>
       <p className="text-sm text-muted">Adds the workouts to your calendar. You can adjust the program later.</p>
       {!locked && <button type="button" disabled={!storageReady} onClick={() => void submit("workspace")} className="touch-target self-start rounded-xl px-2 py-2 text-sm font-semibold text-brand-strong">Customize in workspace</button>}
       {locked && !busy && savedDraftId && <Link href={`/programs/editor/${savedDraftId}`} className="touch-target inline-flex items-center self-start text-sm font-semibold text-brand-strong">Review saved draft in workspace</Link>}

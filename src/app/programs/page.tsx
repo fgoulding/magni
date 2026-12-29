@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { CalendarDays, Copy, Dumbbell, Library, Trash2 } from "lucide-react";
+import { CalendarDays, ChevronRight, Copy, Dumbbell, Trash2 } from "lucide-react";
 import { redirect } from "next/navigation";
 import { DeleteButton } from "@/components/DeleteButton";
 import { ProgramDraftList } from "@/components/ProgramDraftList";
@@ -12,6 +12,7 @@ import {
   type ProgramLibraryItem,
 } from "@/features/programs/program-service";
 import { listEditorDrafts } from "@/features/program-editor/repository";
+import { getSbsSetup } from "@/features/sbs/setup";
 import { requireUser } from "@/lib/auth";
 
 const WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -38,8 +39,18 @@ function sourceLabel(program: ProgramLibraryItem): string {
   return "Custom";
 }
 
-function renderProgramCard(program: ProgramLibraryItem, draftId?: string) {
+function renderProgramCard(program: ProgramLibraryItem, draftId?: string, paused = false) {
   const active = program.is_active === 1;
+  const hold = program.active_hold_id && program.active_hold_start_date && program.active_hold_end_date
+    ? {
+        id: program.active_hold_id,
+        startDate: program.active_hold_start_date,
+        endDate: program.active_hold_end_date,
+        reason: program.active_hold_reason ?? "",
+      }
+    : null;
+  const weeks = program.num_weeks;
+  const days = parseScheduleWeekdays(program.schedule_weekdays).length;
   return (
     <article key={program.id} className="card overflow-hidden">
       <div className="p-4">
@@ -47,7 +58,9 @@ function renderProgramCard(program: ProgramLibraryItem, draftId?: string) {
           <div className="min-w-0">
             <h3 className="display truncate text-2xl">{program.name}</h3>
             <p className="mt-1 text-sm text-muted">
-              {program.day_count} day{program.day_count === 1 ? "" : "s"} · {program.lift_count} lifts
+              {draftId && program.schedule_mode === "scheduled"
+                ? `${weeks} week${weeks === 1 ? "" : "s"} · ${days} day${days === 1 ? "" : "s"} a week`
+                : `${program.day_count} day${program.day_count === 1 ? "" : "s"} · ${program.lift_count} lifts`}
             </p>
           </div>
           {program.source_type === "shared" || program.source_type === "default" ? (
@@ -69,24 +82,22 @@ function renderProgramCard(program: ProgramLibraryItem, draftId?: string) {
               <span className="truncate font-medium">{active ? scheduleText(program) : "Not training"}</span>
             </div>
           </div>
-          <ProgramActiveToggle programId={program.id} isActive={active} variant="badge" />
+          <ProgramActiveToggle key={program.is_active} programId={program.id} isActive={active} variant={paused ? "resume" : "badge"} />
         </div>
 
-        {program.active_hold_id ? (
-          <div className="mt-2 rounded-xl border border-warn-line bg-warn-soft px-3 py-2 text-xs leading-5 text-warn-ink">
-            Paused {program.active_hold_start_date} to {program.active_hold_end_date}
-          </div>
-        ) : active ? (
-          <div className="mt-2">
-            <ProgramHoldDialog
-              programId={program.id}
-              programName={program.name}
-              activeHold={null}
-              triggerLabel="Pause run"
-              triggerClassName="text-xs font-semibold text-brand-strong"
-            />
-          </div>
-        ) : null}
+        {hold && (
+          <p className="mt-2 rounded-xl border border-warn-line bg-warn-soft px-3 py-2 text-xs leading-5 text-warn-ink">
+            Paused {hold.startDate} to {hold.endDate}
+          </p>
+        )}
+        {(active || hold) && (
+          <ProgramHoldDialog
+            programId={program.id}
+            programName={program.name}
+            activeHold={hold}
+            triggerClassName="touch-target text-sm font-semibold text-brand-strong"
+          />
+        )}
 
         {program.last_session ? (
           <p className="mt-2 text-xs font-medium text-faint">Last logged {program.last_session}</p>
@@ -135,38 +146,64 @@ export default async function ProgramsPage() {
   const drafts = listEditorDrafts(user.id);
   const latestMaxes = getLatestTrainingMaxes(user.id);
 
+  const sbs = getSbsSetup(user.id);
+  const pausedId = sbs.paused ? sbs.activeProgramId : undefined;
+  const current = library.definitions.filter(program => program.is_active === 1 || program.id === pausedId);
+  const inactive = library.definitions.filter(program => program.is_active !== 1 && program.id !== pausedId);
+  const draftIds = new Map(drafts.map(draft => [draft.activatedProgramId, draft.id]));
+  const programCard = (program: ProgramLibraryItem) => renderProgramCard(program, draftIds.get(program.id), program.id === pausedId);
+
   return (
     <div className="safe-x flex flex-1 flex-col gap-5 py-5">
       <header className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <p className="truncate text-sm font-medium text-faint">{user.email}</p>
-          <h1 className="display text-4xl">Programs</h1>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <TrainingMaxesModal maxes={latestMaxes} />
-
-        </div>
+        <h1 className="display text-4xl">Programs</h1>
+        <TrainingMaxesModal maxes={latestMaxes} />
       </header>
 
-      <section aria-label="Create a program" className="card p-4"><h2 className="display text-2xl">Your next program</h2><p className="mt-2 text-sm leading-6 text-muted">Start with a ready program, build your own, or open a JSON file. Review everything before training.</p><div className="mt-4 grid gap-2 sm:grid-cols-3"><Link href="/programs/new" className="touch-target inline-flex items-center justify-center rounded-xl bg-foreground px-4 py-3 text-sm font-semibold text-background">Choose a program</Link><Link prefetch={false} href="/programs/editor/new" className="touch-target inline-flex items-center justify-center rounded-xl border border-line px-4 py-3 text-sm font-semibold">Build a program</Link><Link href="/programs/import" className="touch-target inline-flex items-center justify-center rounded-xl border border-line px-4 py-3 text-sm font-semibold">Import JSON</Link></div></section>
-      <ProgramDraftList userId={user.id} drafts={drafts} />
-      {library.definitions.length === 0 ? (
-        <section className="flex min-h-80 flex-col items-center justify-center rounded-2xl border border-dashed border-line px-6 text-center">
-          <Library aria-hidden="true" className="text-brand/40" size={34} />
-          <h2 className="display mt-3 text-2xl">No programs yet</h2>
-          <p className="mt-2 max-w-xs text-sm leading-6 text-muted">
-            Create a program, add training days, then schedule it for Today.
-          </p>
-        </section>
-      ) : (
+      {current.length > 0 && (
         <section className="flex flex-col gap-3">
-          <div className="flex items-center justify-between">
-            <h2 className="eyebrow text-xs text-faint">Your programs</h2>
-            <span className="font-display text-sm font-semibold text-faint">
-              {library.definitions.length}
-            </span>
-          </div>
-          {library.definitions.map((program) => renderProgramCard(program, drafts.find(draft => draft.activatedProgramId === program.id)?.id))}
+          <h2 className="eyebrow text-xs text-muted">Your programs</h2>
+          {current.map(programCard)}
+        </section>
+      )}
+
+      <section aria-labelledby="ready-programs">
+        <div className="flex flex-wrap items-center justify-between gap-x-2">
+          <h2 id="ready-programs" className="eyebrow text-xs text-muted">Ready programs</h2>
+          <Link href="/programs/new" className="touch-target inline-flex items-center text-sm font-semibold text-brand-strong">
+            Choose a program
+          </Link>
+        </div>
+        <div className="card divide-y divide-line">
+          <Link href="/programs/sbs" className="touch-target flex items-center justify-between gap-3 px-4 py-3">
+            <div>
+              <h3 className="display text-2xl">SBS Short</h3>
+              <p className="mt-0.5 text-sm text-muted">3 days a week · 7 weeks · Automatic loads</p>
+              {sbs.previousProgramId && !sbs.activeProgramId && (
+                <p className="mt-1 text-sm font-semibold text-brand-strong">Continue with block {sbs.block}</p>
+              )}
+            </div>
+            <ChevronRight size={20} aria-hidden="true" className="shrink-0 text-muted" />
+          </Link>
+          <Link href="/programs/new?ready=full-body-supersets-3-day" className="touch-target flex items-center justify-between gap-3 px-4 py-3">
+            <div>
+              <h3 className="display text-2xl">Full Body Supersets</h3>
+              <p className="mt-0.5 text-sm text-muted">3 days a week · 4 weeks · Paired lifts</p>
+            </div>
+            <ChevronRight size={20} aria-hidden="true" className="shrink-0 text-muted" />
+          </Link>
+        </div>
+        <div className="mt-1 flex flex-wrap gap-x-5 text-sm font-semibold text-muted">
+          <Link prefetch={false} href="/programs/editor/new" className="touch-target inline-flex items-center">Build a program</Link>
+          <Link href="/programs/import" className="touch-target inline-flex items-center">Import JSON</Link>
+        </div>
+      </section>
+
+      <ProgramDraftList userId={user.id} drafts={drafts} />
+      {inactive.length > 0 && (
+        <section className="flex flex-col gap-3">
+          <h2 className="eyebrow text-xs text-muted">{current.length ? "Other programs" : "Your programs"}</h2>
+          {inactive.map(programCard)}
         </section>
       )}
     </div>

@@ -1,7 +1,9 @@
 import { db } from "@/lib/db";
+import { SBS_PREFIX } from "@/features/sbs/identity";
 import type { PrescriptionSet } from "@/features/programs/occurrences";
 import { createBlankDocument, validateDocument, validateDraftStructure, type DocumentIssue, type ProgramDocumentV1, type ProgramExerciseV1, type ProgramSetV1 } from "./document";
 import type { ProgressionState } from "./progression";
+import { resolveEditorSetWeight } from "./prescription";
 
 export class EditorRepositoryError extends Error {
   constructor(public status: number, public code: string, message: string, public issues: DocumentIssue[] = []) {
@@ -18,6 +20,8 @@ export type EditorSetMetadata = {
   exerciseId: string; progressionKey: string; baseLoad: number; trainingMax: number;
   rule: ProgramExerciseV1["rule"]; set: ProgramSetV1; unit: ProgramDocumentV1["unit"]; deload: boolean; versionId: number;
   initialReps?: number; prescribedState?: ProgressionState;
+  prescribedRevision?: number;
+  adjustment?: { scope: "today" | "max"; requestId: string; value: number; originalWeight: number; originalMax: number };
   revisionId?: number; definitionProgressionKey?: string;
 };
 export type EditorPrescriptionSet = PrescriptionSet & { editor: EditorSetMetadata };
@@ -98,6 +102,16 @@ export function activateEditorDraft(input: { userId: number; id: string; expecte
     if (draft.revision !== input.expectedRevision) throw new EditorRepositoryError(409, "revision_conflict", "This draft changed. Save and review the current revision before activating.");
     const issues = validateDocument(draft.document);
     if (issues.length) throw new EditorRepositoryError(400, "invalid_document", "Program must be valid before activation.", issues);
+    // Replays of the same draft have already returned above. Distinct stale
+    // setup tabs must not create a second schedule for the same ready plan.
+    const readyKey = SBS_PREFIX + "squat";
+    if (draft.document.weeks[0].days[0].exercises[0].progressionKey === readyKey &&
+        db.prepare(`SELECT 1 FROM program_runs r JOIN program_editor_versions v ON v.id = r.editor_version_id
+          WHERE r.user_id = ? AND r.status IN ('active','paused') AND r.archived_at IS NULL
+            AND json_extract(v.document_json, '$.weeks[0].days[0].exercises[0].progressionKey') = ? LIMIT 1`)
+          .get(input.userId, readyKey)) {
+      throw new EditorRepositoryError(409, "sbs_already_active", "SBS Short is already scheduled. Open Programs to continue.");
+    }
     const versionId = Number(db.prepare("INSERT INTO program_editor_versions(draft_id,user_id,source_revision,document_json) VALUES (?,?,?,?)").run(input.id, input.userId, draft.revision, stableJson(draft.document)).lastInsertRowid);
     const result = materializeProgram(input.userId, input.id, versionId, draft.document);
     db.prepare("UPDATE program_editor_versions SET program_id = ?, run_id = ? WHERE id = ?").run(result.programId, result.runId, versionId);
@@ -105,14 +119,6 @@ export function activateEditorDraft(input: { userId: number; id: string; expecte
   }).immediate();
 }
 
-function resolvedLoad(exercise: ProgramExerciseV1, set: ProgramSetV1): number {
-  switch (set.loadMode) {
-    case "working": return exercise.baseLoad;
-    case "percent": return Number((exercise.trainingMax * set.load / 100).toPrecision(15));
-    case "bodyweight": return 0;
-    case "fixed": case "added": return set.load;
-  }
-}
 function plusDay(key: string): string {
   const date = new Date(`${key}T12:00:00Z`);
   date.setUTCDate(date.getUTCDate() + 1);
@@ -156,7 +162,7 @@ function materializeProgram(userId: number, draftId: string, versionId: number, 
           db.prepare("INSERT OR IGNORE INTO program_editor_progression_state(run_id,progression_key,state_json) VALUES (?,?,?)").run(runId, exercise.progressionKey, JSON.stringify(state));
           db.prepare("INSERT OR IGNORE INTO program_run_expected_maxes(program_run_id,shared_exercise_key,expected_max) VALUES (?,?,?)").run(runId, exercise.progressionKey, compatibilityMax);
           for (const [setIndex, set] of exercise.sets.entries()) {
-            const load = resolvedLoad(exercise, set);
+            const load = resolveEditorSetWeight(set, exercise.rule, state);
             // Absolute weight is the compatibility prescription. Full percentage,
             // effort and set-role semantics are retained verbatim under editor.
             const definitionWeekId = Number(db.prepare(`INSERT INTO program_definition_week_settings(program_definition_exercise_id,week_number,set_number,intensity_pct,reps,sets,rep_out_target,weight)

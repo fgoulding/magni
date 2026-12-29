@@ -16,10 +16,11 @@ export async function POST(request: Request, context: Context) {
 }
 export async function PUT(request: Request, context: Context) {
   return workoutApi(request, true, async (userId) => {
-    const body = await readWorkoutBody<{ setId: number; actualReps?: number | null; actualWeight?: number | null; notes?: string; expectedActual?: { reps: number | null; weight: number | null } }>(request);
+    const body = await readWorkoutBody<{ setId: number; actualReps?: number | null; actualWeight?: number | null; notes?: string; expectedCalculatedWeight?: number; expectedActual?: { reps: number | null; weight: number | null } }>(request);
     const setId = Number(body.setId);
     if (!Number.isInteger(setId) || setId < 1) throw new WorkoutError(400, "setId is required");
     return NextResponse.json(saveActualSet({ userId, sessionId: numberParam((await context.params).sessionId), setId,
-      actualReps: body.actualReps == null ? null : Number(body.actualReps), actualWeight: body.actualWeight == null ? null : Number(body.actualWeight), notes: body.notes, expectedActual: body.expectedActual }));
+      actualReps: body.actualReps == null ? null : Number(body.actualReps), actualWeight: body.actualWeight == null ? null : Number(body.actualWeight),
+      notes: body.notes, expectedActual: body.expectedActual, expectedCalculatedWeight: body.expectedCalculatedWeight }));
   });
 }

@@ -181,7 +181,8 @@ export function occurrenceLiftPreview(occurrence: Occurrence) {
       const reps = `${set.reps}${set.rep_out_target !== set.reps ? `–${set.rep_out_target}` : ""}`;
       const load = metadata.set.loadMode === "bodyweight" ? "BW" : metadata.set.loadMode === "added" ? `BW +${set.calculated_weight} ${metadata.unit}` : `${set.calculated_weight} ${metadata.unit}`;
       const role = metadata.set.role === "work" ? "" : `${({warmup:"warm-up",top:"top",backoff:"back-off",amrap:"AMRAP"})[metadata.set.role]} `;
-      const scheme = `${role}${reps} @ ${load}`;
+      const scheme = metadata.rule?.condition.type === "carry_load" && !set.calculated_weight
+        ? `${role}${reps}` : `${role}${reps} @ ${load}`;
       const counts = schemes.get(set.exercise_id) ?? new Map<string,number>();
       counts.set(scheme,(counts.get(scheme) ?? 0) + set.sets); schemes.set(set.exercise_id, counts);
     }

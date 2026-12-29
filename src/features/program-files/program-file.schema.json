@@ -135,7 +135,7 @@
           ],
           "properties": {
             "type": {
-              "const": "double_progression"
+              "enum": ["double_progression", "sbs_reps", "carry_load"]
             }
           }
         },

@@ -71,6 +71,90 @@ function start(activation: EditorActivation, occurrence: OccurrenceRow, actuals:
   return sessionId;
 }
 
+describe("SBS completion and correction previews", () => {
+  function main(exercise: ProgramExerciseV1) {
+    exercise.trainingMax = 125;
+    exercise.rule = { ...rule, condition: { type: "sbs_reps" },
+      action: { ...rule.action, variable: "trainingMax", operation: "percent", amount: 0 } };
+    exercise.sets.forEach(set => { set.loadMode = "percent"; set.load = 71; });
+    exercise.sets[2].role = "amrap";
+  }
+
+  function expectedMax(activation: EditorActivation, key: string): number {
+    return (db.prepare("SELECT expected_max FROM program_run_expected_maxes WHERE program_run_id=? AND shared_exercise_key=?")
+      .get(activation.runId, key) as { expected_max: number }).expected_max;
+  }
+
+  it("rounds at activation and resolution, banks one unrounded max and syncs it once per workout", () => {
+    const { activation, exercise, occurrences } = fixture(main);
+    expect(prescription(occurrences[0])[0].calculated_weight).toBe(90);
+    const sessionId = start(activation, occurrences[0], [8, 8, 17]);
+    const result = execution.applyEditorCompletion({ userId, sessionId });
+    expect(execution.applyEditorCompletion({ userId, sessionId })).toEqual(result);
+    expect(getState(activation, exercise.progressionKey).trainingMax).toBe(128.75);
+    expect(expectedMax(activation, exercise.progressionKey)).toBe(128.75);
+    expect(execution.resolveEditorPrescription(prescription(occurrences[1])[0], activation.runId).weight).toBe(92.5);
+    expect(db.prepare("SELECT calculated_weight FROM session_sets WHERE session_id=?").get(sessionId)).toEqual({ calculated_weight: 90 });
+  });
+
+  it.each(["today", "max"])("preserves a %s adjustment even on just one later row during completion and correction", async scope => {
+    const { previewCorrection } = await import("@/features/workouts/history-service");
+    const { activation, exercise, occurrences } = fixture(main);
+    const sessionId = start(activation, occurrences[0], [8, 8, 17]);
+    const adjustment = { scope, requestId: crypto.randomUUID(), value: 100, originalWeight: 90, originalMax: 125 };
+    if (scope === "max") setState(activation, exercise.progressionKey, { trainingMax: 100 });
+    db.prepare("UPDATE session_sets SET editor_json=json_set(editor_json,'$.adjustment',json(?)) WHERE session_id=? AND set_number=2").run(JSON.stringify(adjustment), sessionId);
+    const [decision] = execution.applyEditorCompletion({ userId, sessionId });
+    expect(decision.result.reason).toBe("adjusted_load");
+    expect(decision.stateRevisionAfter).toBe(decision.stateRevisionBefore);
+    expect(getState(activation, exercise.progressionKey).trainingMax).toBe(scope === "max" ? 100 : 125);
+    db.prepare("UPDATE sessions SET status='completed', completed=1 WHERE id=?").run(sessionId);
+    const { id } = db.prepare("SELECT id FROM session_sets WHERE session_id=? AND set_number=3").get(sessionId) as { id: number };
+    const preview = previewCorrection(userId, sessionId, [{ setId: id, actualReps: 1, actualWeight: 90 }]);
+    expect(preview.comparisons[0].corrected).toBe(decision.result.explanation);
+  });
+
+  it("holds on an off-prescription load and re-evaluates a corrected weight without mutating progression", async () => {
+    const { previewCorrection } = await import("@/features/workouts/history-service");
+    const { activation, exercise, occurrences } = fixture(main);
+    const sessionId = start(activation, occurrences[0], [8, 8, 17]);
+    const { id } = db.prepare("SELECT id FROM session_sets WHERE session_id=? AND set_number=2").get(sessionId) as { id: number };
+    db.prepare("UPDATE session_sets SET actual_weight=87.5 WHERE id=?").run(id);
+    const [decision] = execution.applyEditorCompletion({ userId, sessionId });
+    expect(decision.result.reason).toBe("adjusted_load");
+    db.prepare("UPDATE sessions SET status='completed', completed=1 WHERE id=?").run(sessionId);
+    const preview = previewCorrection(userId, sessionId, [{ setId: id, actualReps: 8, actualWeight: 90 }]);
+    expect(preview.comparisons[0].corrected).toMatch(/128.75/);
+    expect(getState(activation, exercise.progressionKey).trainingMax).toBe(125);
+  });
+
+  it("protects a newer live max from a session started under a different max", () => {
+    const { activation, exercise, occurrences } = fixture(main);
+    const sessionId = start(activation, occurrences[0], [8, 8, 17]);
+    setState(activation, exercise.progressionKey, { trainingMax: 100 });
+    const [decision] = execution.applyEditorCompletion({ userId, sessionId });
+    expect(decision.result.outcome).toBe("hold");
+    expect(decision.result.explanation).toMatch(/training max/i);
+    expect(getState(activation, exercise.progressionKey).trainingMax).toBe(100);
+  });
+
+  it("carries only completed lifts across standalone and paired accessories without changing their maxes", () => {
+    const { activation, occurrences, doc } = fixture((exercise, doc) => {
+      doc.weeks[0].days[0].exercises = [exercise, document.createExercise("Curl"), document.createExercise("Extension")];
+      doc.weeks[0].days[0].exercises.forEach((lift, index) => {
+        lift.rule = { ...rule, condition: { type: "carry_load" }, action: { ...rule.action, amount: 0 } };
+        if (index > 0) lift.supersetGroup = "A";
+      });
+    });
+    const sessionId = start(activation, occurrences[0], [8, 8, 9, 9, 8, 8, null, 10, 9]);
+    db.prepare("UPDATE session_sets SET actual_weight=CASE exercise_name WHEN 'Curl' THEN 25 ELSE 45 END WHERE session_id=? AND set_number=3").run(sessionId);
+    execution.applyEditorCompletion({ userId, sessionId });
+    expect(prescription(occurrences[1]).map(set => execution.resolveEditorPrescription(set, activation.runId).weight))
+      .toEqual([45, 45, 45, 25, 25, 25, 40, 40, 40]);
+    expect(doc.weeks[0].days[0].exercises.map(lift => expectedMax(activation, lift.progressionKey))).toEqual([100, 100, 100]);
+  });
+});
+
 describe("resolving editor prescriptions", () => {
   it("reads one progression state per pending lift while keeping later previews fresh and started sets frozen", async () => {
     const schedule = await import("@/features/programs/occurrences");

@@ -114,3 +114,14 @@ describe("progression authoring", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 });
+
+it("shows the built-in load carry rule with a working weight preview and a way back to manual", () => {
+  const rule = defaultEditorRule("lb");
+  render(<Editor initialRule={{ ...rule, condition: { type: "carry_load" }, action: { ...rule.action, amount: 0 } }} />);
+  expect(screen.getByText(/Use the last working weight of a fully logged lift/)).toBeVisible();
+  expect(screen.queryByLabelText("Progression condition")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Final working weight (lb)"), { target: { value: "47.5" } });
+  expect(screen.getByRole("status", { name: "Progression preview result" })).toHaveTextContent(/47.5/);
+  fireEvent.click(screen.getByRole("button", { name: "Switch to manual progression" }));
+  expect(onChange).toHaveBeenCalledWith(null);
+});

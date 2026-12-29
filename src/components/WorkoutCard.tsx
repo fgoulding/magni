@@ -7,9 +7,11 @@ import { type ReactNode, useCallback, useEffect, useMemo, useState, useSyncExter
 import { ExerciseLogCard, SetLogRow } from "./ExerciseLogCard";
 import { FinishWorkoutConfirmation } from "./FinishWorkoutConfirmation";
 import { SupersetRoundCard } from "./SupersetRoundCard";
-import { formatLastPerformance, workoutTarget, WorkoutGroupDetails } from "./WorkoutGroupDetails";
+import { formatLastPerformance, workoutCues, workoutTarget, WorkoutGroupDetails } from "./WorkoutGroupDetails";
 import { buildSupersetRounds } from "./superset-rounds";
 import { WorkoutSaveStatus } from "./WorkoutSaveStatus";
+import { WorkoutLoadAdjustment } from "./WorkoutLoadAdjustment";
+import type { LoadSnapshot } from "@/features/workouts/adjust-load";
 import { AddSessionExerciseForm } from "@/components/AddSessionExerciseForm";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { WorkoutTmEditor, type TmUpdatedSet } from "@/components/WorkoutTmEditor";
@@ -38,6 +40,24 @@ import styles from "./WorkoutCard.module.css";
 const KG_TO_LB = 2.2046226218487757;
 
 function isPending(draft?: SetDraft): boolean { return !!draft && draft.intent !== "retained"; }
+
+// Derive the suggestion from acknowledged work so it also survives resume, and
+// never write it to a draft or change the original progression prescription.
+function accessorySuggestions(sets: WorkoutSet[]) {
+  const first = new Map<string, WorkoutSet>();
+  const suggested = new Map<number, number>();
+  for (const row of sets) {
+    const meta = editorMetadata(row);
+    if (meta?.rule?.condition.type !== "carry_load" || meta.set.role === "warmup" || meta.set.loadMode !== "working") continue;
+    const source = first.get(meta.exerciseId);
+    if (!source) first.set(meta.exerciseId, row);
+    else if (source.actual_reps !== null && source.actual_weight !== null && row.actual_reps === null &&
+        row.reps === source.reps && row.rep_out_target === source.rep_out_target && row.calculated_weight === source.calculated_weight) {
+      suggested.set(row.id, source.actual_weight);
+    }
+  }
+  return suggested;
+}
 
 export function WorkoutCard({
   occurrenceId,
@@ -108,6 +128,7 @@ export function WorkoutCard({
   const [unavailableTemplate, setUnavailableTemplate] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [adjusting, setAdjusting] = useState(false);
   const [savingIds, setSavingIds] = useState<Set<number>>(new Set());
   const [failedIds, setFailedIds] = useState<Set<number>>(new Set());
   const [conflicts, setConflicts] = useState<Record<number, ActualBaseline>>({});
@@ -125,10 +146,11 @@ export function WorkoutCard({
   const router = useRouter();
   const trainingHref = useSyncExternalStore(subscribeTrainingLocation, currentTrainingHref, () => "/today");
   const finishNeedsRecovery = failedIds.size > 0 || Object.keys(conflicts).length > 0 || session?.sets.some(set => drafts[set.id]?.intent === "undo");
-  const finishBlocked = completing || refreshingCompletion || saving || savingIds.size > 0 || !!finishNeedsRecovery;
+  const finishBlocked = completing || refreshingCompletion || saving || adjusting || savingIds.size > 0 || !!finishNeedsRecovery;
   const [prs, setPrs] = useState<{ exercise: string; e1rm: number; weight: number; reps: number }[]>([]);
 
   const groups = buildGroups(session?.sets ?? []);
+  const suggestedWeights = useMemo(() => accessorySuggestions(session?.sets ?? []), [session]);
   const unit = session?.unit ?? "lb";
   // Summaries describe acknowledged actuals; pending edits never inflate performed volume.
   const summaryRows = buildSummaryRows(session?.sets ?? [], completedSetIds, {}, {}, {}, unit);
@@ -281,12 +303,39 @@ export function WorkoutCard({
     );
   }
 
+  function applyAdjustedWeights(updates: LoadSnapshot["sets"]) {
+    if (!session) return;
+    const byId = new Map(updates.map(row => [row.id, row]));
+    // Undo retains the entered reps and weight. Refresh only that retained
+    // weight, never an edit still pending here or in another tab.
+    const current = parseDrafts(readDraftSnapshot(session.id));
+    let changed = false;
+    for (const row of updates) {
+      const draft = current[row.id];
+      if (row.actual_reps === null && draft?.intent === "retained") {
+        current[row.id] = { ...draft, weight: String(row.calculated_weight), expectedCalculatedWeight: row.calculated_weight };
+        changed = true;
+      }
+    }
+    if (changed && !writeDrafts(session.id, current)) setStorageWarning(true);
+    setSession(prev => prev?.id === session.id ? { ...prev, sets: prev.sets.map(row => {
+      const updated = byId.get(row.id);
+      return updated ? { ...row, calculated_weight: updated.calculated_weight, training_max: updated.training_max, editor_json: updated.editor_json } : row;
+    }) } : prev);
+    setWeights(prev => {
+      const next = { ...prev };
+      for (const row of updates) if (row.actual_reps === null) delete next[row.id];
+      return next;
+    });
+  }
+
   function inputValues(set: WorkoutSet, currentDrafts = drafts): SetDraft {
     const draft = currentDrafts[set.id];
     return draft && !(draft.intent === "retained" && set.actual_reps != null) ? draft : {
       expectedActual: { reps: set.actual_reps, weight: set.actual_weight },
+      expectedCalculatedWeight: editorMetadata(set)?.rule?.condition.type === "sbs_reps" ? set.calculated_weight : undefined,
       reps: String(values[set.id] ?? set.actual_reps ?? set.rep_out_target),
-      weight: set.actual_reps != null && set.actual_weight == null ? "" : String(isBodyweight(set) ? (added[set.id] ?? set.actual_weight ?? set.calculated_weight ?? 0) : (weights[set.id] ?? set.actual_weight ?? set.calculated_weight)),
+      weight: set.actual_reps != null && set.actual_weight == null ? "" : String(isBodyweight(set) ? (added[set.id] ?? set.actual_weight ?? set.calculated_weight ?? 0) : (weights[set.id] ?? set.actual_weight ?? suggestedWeights.get(set.id) ?? set.calculated_weight)),
     };
   }
 
@@ -318,7 +367,8 @@ export function WorkoutCard({
   function keepSetChanges(set: WorkoutSet) {
     if (!session || !conflicts[set.id]) return;
     const current = parseDrafts(readDraftSnapshot(session.id));
-    void saveSets([set], { [set.id]: { ...inputValues(set, current), expectedActual: conflicts[set.id] } }, current[set.id]?.intent === "undo");
+    void saveSets([set], { [set.id]: { ...inputValues(set, current), expectedActual: conflicts[set.id],
+      expectedCalculatedWeight: editorMetadata(set)?.rule?.condition.type === "sbs_reps" ? set.calculated_weight : undefined } }, current[set.id]?.intent === "undo");
   }
 
   async function saveSets(sets: WorkoutSet[], overrides: Record<number, SetDraft> = {}, undo = false) {
@@ -350,7 +400,8 @@ export function WorkoutCard({
         const actualWeight = undo ? null : Number(draft.weight);
         const response = await fetch(`/api/sessions/${session.id}/sets`, {
           method: "PUT", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ setId: set.id, actualReps, actualWeight, expectedActual: draft.expectedActual ?? { reps: set.actual_reps, weight: set.actual_weight } }),
+          body: JSON.stringify({ setId: set.id, actualReps, actualWeight, expectedActual: draft.expectedActual ?? { reps: set.actual_reps, weight: set.actual_weight },
+            expectedCalculatedWeight: draft.expectedCalculatedWeight }),
         });
         if (!response.ok) {
           const body = await readResponseJson<{ error?: string }>(response);
@@ -359,10 +410,16 @@ export function WorkoutCard({
             const latest = await readResponseJson<SessionResponse>(latestResponse);
             const changed = latestResponse.ok ? latest?.sets.find((row) => row.id === set.id) : undefined;
             if (changed) {
+              const editor = editorMetadata(set);
+              if (editor?.rule?.condition.type === "sbs_reps" && latest) {
+                const refreshed = latest.sets.filter(row => editorMetadata(row)?.exerciseId === editor.exerciseId &&
+                  row.editor_json != null && row.training_max != null);
+                applyAdjustedWeights(refreshed.map(row => ({ ...row, editor_json: row.editor_json!, training_max: row.training_max! })));
+              }
               setConflicts((prev) => ({ ...prev, [set.id]: { reps: changed.actual_reps, weight: changed.actual_weight } }));
               setSession((prev) => prev ? { ...prev, sets: prev.sets.map((row) => row.id === set.id ? { ...row, actual_reps: changed.actual_reps, actual_weight: changed.actual_weight } : row) } : prev);
               setValues((prev) => ({ ...prev, [set.id]: changed.actual_reps ?? set.rep_out_target }));
-              setWeights((prev) => ({ ...prev, [set.id]: changed.actual_weight ?? set.calculated_weight }));
+              setWeights((prev) => ({ ...prev, [set.id]: changed.actual_weight ?? changed.calculated_weight }));
               setAdded((prev) => ({ ...prev, [set.id]: changed.actual_weight ?? set.calculated_weight }));
               setCompletedSetIds((prev) => { const next = new Set(prev); if (changed.actual_reps == null) next.delete(set.id); else next.add(set.id); return next; });
             }
@@ -720,7 +777,7 @@ export function WorkoutCard({
           </div>
         </div>
       ) : (
-        <fieldset disabled={completing || refreshingCompletion} className="min-w-0 border-0 border-t border-line p-0">
+        <fieldset disabled={completing || refreshingCompletion || adjusting} className="min-w-0 border-0 border-t border-line p-0">
           <WorkoutSaveStatus sets={session.sets} isSaved={isSetSaved} />
           {storageWarning || isDraftVolatile(session.id) ? <p role="status" className="px-4 pb-3 text-sm text-muted">Device storage is unavailable. Keep this page open until your pending sets are saved.</p> : null}
           {error ? <div className="px-4 pb-3"><ErrorBanner message={error} /></div> : null}
@@ -738,6 +795,7 @@ export function WorkoutCard({
                 const saved = isSetSaved(set);
                 const editor = editorMetadata(set);
                 const spec = editor?.set;
+                const cues = group.supersetGroup ? "" : workoutCues(editor);
                 return <SetLogRow key={set.id} number={number} count={set.sets} name={group.supersetGroup ? set.exercise_name : undefined}
                   reps={inputValues(set).reps} weight={inputValues(set).weight} unit={rowUnit} addedWeight={isBodyweight(set)}
                   repsLabel={`${set.exercise_name} set ${number} reps`} weightLabel={`${set.exercise_name} set ${number} weight (${rowUnit})`}
@@ -746,7 +804,7 @@ export function WorkoutCard({
                   onChange={(field, value) => editSet(set, field, value)} onSave={() => { unskipLift(group); void saveSets([set]); }} onUndo={() => { void saveSets([set], {}, true); }}
                   target={workoutTarget(set, unit, !!group.supersetGroup)}
                   prescription={<>
-                    {!group.supersetGroup && spec ? <p className="mt-1 text-xs text-muted">{[spec.effortKind !== "none" ? `${spec.effortKind.toUpperCase()} ${spec.effort}` : "", `Rest ${spec.restSeconds} s`, spec.tempo ? `Tempo ${spec.tempo}` : ""].filter(Boolean).join(" · ")}</p> : null}
+                    {cues ? <p className="mt-1 text-xs text-muted">{cues}</p> : null}
                     {!group.supersetGroup && spec?.notes ? <p className="mt-1 whitespace-pre-wrap text-sm text-muted">{spec.notes}</p> : null}
                   </>}>
                   {conflicts[set.id] ? <div className="mt-3 rounded-xl border border-warn-line bg-warn-soft p-3 text-sm text-warn-ink">
@@ -763,6 +821,10 @@ export function WorkoutCard({
                 return last && !all.slice(0, index).some(prior => { const other = session.lastPerformance?.[String(prior.id)]; return other?.sessionId === last.sessionId && other?.exerciseId === last.exerciseId; });
               }).map(set => { const last = session.lastPerformance![String(set.id)]; return <Link key={set.id} href={withWorkoutReturn(`/workouts/${last.sessionId}`, trainingHref)} className="touch-target mb-2 flex items-center text-sm text-muted underline decoration-line underline-offset-2" aria-label={`Previous ${set.exercise_name} workout, ${last.date}: ${formatLastPerformance(last)}`}>Last{group.supersetGroup ? ` · ${set.exercise_name}` : ""}: {formatLastPerformance(last)}</Link>; })}
               {isGroupSkipped(group) ? <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><p className="text-sm text-muted">Unlogged sets skipped</p><button type="button" onClick={() => unskipLift(group)} className="touch-target rounded-xl border border-line px-3 text-sm font-semibold">Do this lift</button></div> : null}
+              {!group.supersetGroup && !isGroupSkipped(group) && editorMetadata(first)?.rule?.condition.type === "sbs_reps" ?
+                <WorkoutLoadAdjustment sessionId={session.id} sets={group.sets} busy={saving || canceling || adjusting}
+                  blocked={group.sets.some(row => isPending(drafts[row.id]) || conflicts[row.id] || failedIds.has(row.id))}
+                  setAdjusting={setAdjusting} onUpdated={applyAdjustedWeights} /> : null}
               {rounds ? rounds.map(round => {
                 const rows = round.entries.map(entry => entry.set);
                 const roundSavedCount = rows.filter(set => isSetSaved(set) && !conflicts[set.id]).length;

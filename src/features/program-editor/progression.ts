@@ -8,6 +8,8 @@ export type ProgressionCondition =
   | { type: "all_work_sets"; target: "minimum" | "maximum" }
   | { type: "double_progression" }
   | { type: "designated_set"; setId: string; targetReps: number }
+  | { type: "sbs_reps" }
+  | { type: "carry_load" }
   | { type: "weekly" };
 export type ProgressionAction = {
   variable: ProgressionVariable;
@@ -33,6 +35,10 @@ export type ProgressionSet = {
   repMax: number;
   /** null means unperformed; zero means performed with no successful repetitions. */
   actualReps: number | null;
+  /** Weight-aware decisions retain the frozen prescription for correction previews. */
+  actualWeight?: number | null;
+  prescribedWeight?: number;
+  adjusted?: boolean;
 };
 export type ProgressionState = {
   load: number;
@@ -53,6 +59,7 @@ export type ProgressionInput = {
 export type ProgressionReason =
   | "manual" | "fixed_deload" | "skipped" | "partial" | "no_work_sets"
   | "missing_target_set" | "already_evaluated_week" | "target_missed"
+  | "adjusted_load" | "sbs_reps" | "carry_load"
   | "within_rep_range" | "success" | "rounded_unchanged" | "failure_reset";
 export type ProgressionResult = {
   outcome: "advance" | "hold" | "reset";
@@ -106,6 +113,8 @@ export function validateProgressionRule(rule: unknown): string[] {
         if (!isPositiveInteger(condition.targetReps)) errors.push("condition.targetReps must be a positive integer.");
         break;
       case "double_progression":
+      case "sbs_reps":
+      case "carry_load":
       case "weekly":
         break;
       default: errors.push("Unsupported condition type.");
@@ -123,6 +132,18 @@ export function validateProgressionRule(rule: unknown): string[] {
     else if (action.variable === "reps" && action.operation === "add" && !Number.isSafeInteger(action.amount)) errors.push("action.amount must be an integer when adding reps.");
     errors.push(...roundingErrors(action.rounding, "action.rounding", action.variable === "reps"));
     if (action.timing !== "per_exposure" && action.timing !== "weekly") errors.push("action.timing must be per_exposure or weekly.");
+    if (isRecord(condition) && (condition.type === "sbs_reps" || condition.type === "carry_load")) {
+      const main = condition.type === "sbs_reps";
+      const variable = main ? "trainingMax" : "load";
+      const operation = main ? "percent" : "add";
+      if (action.variable !== variable || action.operation !== operation || action.amount !== 0
+        || action.timing !== "per_exposure" || !isRecord(action.rounding) || action.rounding.mode !== "nearest") {
+        errors.push(`${condition.type} requires a per-exposure ${variable} action with ${operation}, amount 0 and nearest rounding.`);
+      }
+      if (rule.failureReset !== undefined || rule.skipPolicy === "count_failure" || rule.partialPolicy === "count_failure") {
+        errors.push(`${condition.type} holds skipped and partial workouts and does not use failure resets.`);
+      }
+    }
   }
   for (const policy of ["skipPolicy", "partialPolicy"]) {
     if (rule[policy] !== undefined && rule[policy] !== "hold" && rule[policy] !== "count_failure") errors.push(`${policy} must be hold or count_failure.`);
@@ -160,11 +181,13 @@ function validateInput(input: ProgressionInput): void {
     if (!isPositiveInteger(set.repMin)) errors.push(`Set ${set.id} repMin must be a positive integer.`);
     if (!isPositiveInteger(set.repMax) || set.repMax < set.repMin) errors.push(`Set ${set.id} repMax must be an integer at least repMin.`);
     if (set.actualReps !== null && !isNonnegativeInteger(set.actualReps)) errors.push(`Set ${set.id} actualReps must be null or a nonnegative integer.`);
+    if (set.actualWeight != null && (!isFiniteNumber(set.actualWeight) || set.actualWeight < 0)) errors.push(`Set ${set.id} actualWeight must be nonnegative and finite.`);
+    if (set.prescribedWeight !== undefined && (!isFiniteNumber(set.prescribedWeight) || set.prescribedWeight < 0)) errors.push(`Set ${set.id} prescribedWeight must be nonnegative and finite.`);
   }
   if (errors.length) throw new Error(errors.join(" "));
 }
 
-function rounded(value: number, rounding: ProgressionRounding): number {
+export function roundProgressionValue(value: number, rounding: ProgressionRounding): number {
   const scaled = Math.max(0, value) / rounding.quantum;
   // Decimal plate sizes can produce 42.99999999999999; snap exact grid points first.
   const closest = Math.round(scaled);
@@ -206,6 +229,32 @@ export function evaluateProgression(input: ProgressionInput): ProgressionResult 
   if (effectiveStatus === "skipped" && (rule.skipPolicy ?? "hold") === "hold") return hold("skipped", "Skipped exposure: the configured policy holds progression and the failure count.");
   if (effectiveStatus === "partial" && (rule.partialPolicy ?? "hold") === "hold") return hold("partial", "Partial exposure: the configured policy holds progression and the failure count. Unlogged sets are not failures.");
 
+  const last = workSets[workSets.length - 1];
+  if (condition.type === "sbs_reps") {
+    if (last.role !== "amrap") return hold("missing_target_set", "This lift has no final AMRAP. Keep the training max.");
+    if (input.sets.some(set => set.adjusted) || workSets.some(set => set.prescribedWeight !== undefined && set.actualWeight !== set.prescribedWeight)) {
+      return hold("adjusted_load", "The weight or training max changed during this workout. Keep the current training max.");
+    }
+    const difference = last.actualReps! - last.repMax;
+    const percent = difference <= -2 ? -5 : difference === -1 ? -2 : difference >= 5 ? 3 : difference * 0.5;
+    if (percent === 0) return hold("sbs_reps", "You matched the final rep target. Keep the current training max.");
+    // The earned max compounds unrounded. Only the prescribed bar load uses the plate increment.
+    const trainingMax = state.trainingMax * (100 + percent) / 100;
+    if (!Number.isFinite(trainingMax) || trainingMax <= 0) throw new Error("The earned training max must be positive and finite.");
+    return {
+      outcome: percent < 0 ? "reset" : "advance", reason: "sbs_reps",
+      explanation: `${last.actualReps} reps against a target of ${last.repMax}. Training max ${percent > 0 ? "+" : ""}${percent}% to ${Number(trainingMax.toFixed(2))} ${rule.action.unit}.`,
+      nextState: { ...state, trainingMax },
+    };
+  }
+  if (condition.type === "carry_load") {
+    const load = last.actualWeight;
+    if (load == null || workSets.some(set => set.actualWeight === null)) return hold("partial", "Log every working weight to carry the last one forward.");
+    const explanation = `Use the last working weight of ${load} ${rule.action.unit} next time.`;
+    if (load === state.load) return hold("carry_load", explanation);
+    return { outcome: "advance", reason: "carry_load", explanation, nextState: { ...state, load } };
+  }
+
   const weekly = rule.action.timing === "weekly" || condition.type === "weekly";
   if (weekly && state.lastEvaluatedWeek !== null && state.lastEvaluatedWeek >= input.week) return hold("already_evaluated_week", "This logical week or a later week has already been evaluated. Keep progression unchanged.");
   const evaluatedState: ProgressionState = { ...state, lastEvaluatedWeek: Math.max(state.lastEvaluatedWeek ?? 0, input.week) };
@@ -232,7 +281,7 @@ export function evaluateProgression(input: ProgressionInput): ProgressionResult 
     const reset = rule.failureReset;
     if (reset && failures >= reset.afterFailures) {
       // Rounding a reduction up may land above an off-grid current value; a reset never increases it.
-      const nextValue = Math.min(state[variable], rounded(state[variable] * (1 - reset.percent / 100), reset.rounding));
+      const nextValue = Math.min(state[variable], roundProgressionValue(state[variable] * (1 - reset.percent / 100), reset.rounding));
       return {
         outcome: "reset", reason: "failure_reset",
         explanation: `${failures} consecutive failed exposures: reduce ${variableName} by ${reset.percent}%, rounded ${reset.rounding.mode} to ${reset.rounding.quantum} ${rule.action.unit}. Next ${variableName}: ${nextValue} ${rule.action.unit}. The failure count resets to 0.`,
@@ -245,7 +294,7 @@ export function evaluateProgression(input: ProgressionInput): ProgressionResult 
 
   const action = rule.action;
   const raw = action.operation === "add" ? state[variable] + action.amount : state[variable] * (1 + action.amount / 100);
-  const nextValue = rounded(raw, action.rounding);
+  const nextValue = roundProgressionValue(raw, action.rounding);
   const nextState = { ...evaluatedState, [variable]: nextValue, consecutiveFailures: 0 };
   if (nextValue === state[variable]) return hold("rounded_unchanged", `The condition succeeded; the configured action and rounding leave ${variableName} at ${nextValue} ${action.unit}. The failure count resets to 0.`, nextState);
   return {
@@ -266,6 +315,10 @@ export function describeProgressionRule(rule: ProgressionRuleV1 | null): string 
     case "double_progression": when = "When every non-warmup set reaches its own upper rep target"; break;
     case "designated_set": when = `When the designated top/AMRAP set “${condition.setId}” reaches ${condition.targetReps} reps`; break;
     case "weekly": when = "On the first complete exposure of each logical program week, regardless of rep targets"; break;
+    case "sbs_reps":
+      return `The final AMRAP adjusts your training max. Matching the target holds it. One rep short lowers it 2%, two or more short lowers it 5%. Each extra rep adds 0.5% up to four extra reps, and five or more add 3%. Only the bar weight rounds to the nearest ${rule.action.rounding.quantum} ${rule.action.unit}. Adjusted loads, incomplete lifts, skips and deloads hold the max.`;
+    case "carry_load":
+      return "Use the last working weight of a fully logged lift next time. Incomplete lifts, skips and deloads keep the previous weight.";
   }
   const action = rule.action;
   const variable = action.variable === "trainingMax" ? "training max" : action.variable;
@@ -292,10 +345,14 @@ export function previewProgressionScenarios(input: ProgressionInput): Progressio
   const condition = input.rule?.condition;
   const successSets = input.sets.map((set): ProgressionSet => ({
     ...set,
-    actualReps: condition?.type === "designated_set" && condition.setId === set.id
-      ? condition.targetReps : condition?.type === "all_work_sets" && condition.target === "minimum" ? set.repMin : set.repMax,
+    actualReps: condition?.type === "sbs_reps" && set.role === "amrap" ? set.repMax + 1
+      : condition?.type === "designated_set" && condition.setId === set.id ? condition.targetReps
+      : condition?.type === "all_work_sets" && condition.target === "minimum" ? set.repMin : set.repMax,
+    ...(condition?.type === "carry_load" ? { actualWeight: set.actualWeight ?? input.state.load } : {}),
+    ...(condition?.type === "sbs_reps" && set.prescribedWeight !== undefined ? { actualWeight: set.actualWeight ?? set.prescribedWeight } : {}),
   }));
-  const targetIndex = successSets.findIndex((set) => condition?.type === "designated_set" ? set.id === condition.setId : set.role !== "warmup");
+  const targetIndex = successSets.findIndex((set) => condition?.type === "designated_set" ? set.id === condition.setId
+    : condition?.type === "sbs_reps" ? set.role === "amrap" : set.role !== "warmup");
   return (["success", "miss", "partial", "skipped"] as const).map((scenario) => {
     const scenarioSets = successSets.map((set, index): ProgressionSet => {
       if (scenario === "skipped") return { ...set, actualReps: null };
@@ -303,7 +360,7 @@ export function previewProgressionScenarios(input: ProgressionInput): Progressio
       if (scenario === "partial") return { ...set, actualReps: null };
       if (scenario === "miss") {
         const target = condition?.type === "designated_set" ? condition.targetReps
-          : condition?.type === "all_work_sets" && condition.target === "maximum" ? set.repMax : set.repMin;
+          : condition?.type === "sbs_reps" || (condition?.type === "all_work_sets" && condition.target === "maximum") ? set.repMax : set.repMin;
         return { ...set, actualReps: target - 1 };
       }
       return { ...set };

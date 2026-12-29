@@ -39,9 +39,12 @@ export async function PUT(request: Request, context: RouteContext) {
     const trainingMax = Math.round(parsed * 10) / 10; // 1 decimal place
 
     const session = db
-      .prepare("SELECT id, program_run_id FROM sessions WHERE id = ? AND user_id = ? AND completed = 0")
-      .get(id, user.id) as { id: number; program_run_id: number | null } | undefined;
+      .prepare(`SELECT s.id, s.program_run_id, r.editor_version_id FROM sessions s
+        LEFT JOIN program_runs r ON r.id = s.program_run_id
+        WHERE s.id = ? AND s.user_id = ? AND s.completed = 0 AND s.status = 'in_progress'`)
+      .get(id, user.id) as { id: number; program_run_id: number | null; editor_version_id: number | null } | undefined;
     if (!session) return jsonError("Workout not found", 404);
+    if (session.editor_version_id != null) return jsonError("Use Adjust weight on the planned lift.", 409);
 
     const rows = db
       .prepare(

@@ -40,6 +40,22 @@ export type ProgramDocumentV1 = {
 };
 export type DocumentIssue = { path: string; message: string };
 
+/** Use the same shape checks when copying a rule and when activating a document. */
+export function weightRuleSetIssue(rule: ProgressionRuleV1 | null, sets: readonly ProgramSetV1[], deload: boolean): string | null {
+  const type = rule?.condition.type;
+  if (type !== "sbs_reps" && type !== "carry_load") return null;
+  const work = sets.filter(set => set.role !== "warmup");
+  if (!work.length) return "Add at least one work set for this rule.";
+  if (type === "carry_load") {
+    return work.some(set => set.loadMode !== "working") ? "Use working loads for every set that carries its weight forward." : null;
+  }
+  if (work.some(set => set.loadMode !== "percent" || set.load <= 0)) return "Use a positive percentage of the training max for every SBS work set.";
+  const amraps = work.filter(set => set.role === "amrap");
+  if (deload && amraps.length) return "Remove the AMRAP on a deload week.";
+  if (!deload && (amraps.length !== 1 || work[work.length - 1].role !== "amrap")) return "Make only the final work set an AMRAP.";
+  return null;
+}
+
 export function createSet(): ProgramSetV1 {
   return { id: crypto.randomUUID(), role: "work", repMin: 8, repMax: 12, loadMode: "working", load: 0, effortKind: "none", effort: 0, restSeconds: 120, tempo: "", notes: "" };
 }
@@ -183,6 +199,8 @@ export function validateDocument(value: unknown): DocumentIssue[] {
             const target = exercise.rule.condition.setId;
             if (!exercise.sets.some((set) => set.id === target && (set.role === "top" || set.role === "amrap"))) add(`${ep}rule.condition.setId`, "Choose a top or AMRAP set from this exercise.");
           }
+          const setIssue = weightRuleSetIssue(exercise.rule, exercise.sets, week.deload);
+          if (setIssue) add(`${ep}sets`, setIssue);
         }
         if (!exercise.sets.length) add(`${ep}sets`, "Add at least one set.");
         for (const [si, set] of exercise.sets.entries()) {

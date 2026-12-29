@@ -50,6 +50,30 @@ function apply(input: Parameters<typeof changes.previewActiveEditorChanges>[0]) 
 function prescribed(row: Row) { return JSON.parse(row.prescription_json) as EditorPrescriptionSet[]; }
 
 describe("reviewed edits to active editor programs", () => {
+  it("rounds revised SBS prescriptions using the latest earned max and syncs the separate state", () => {
+    const f = fixture();
+    const key = prescribed(f.rows()[0])[0].editor.progressionKey;
+    db.prepare("UPDATE program_editor_progression_state SET state_json=json_set(state_json,'$.trainingMax',128.75),revision=revision+1 WHERE run_id=? AND progression_key=?")
+      .run(f.activation.runId, key);
+    for (const week of f.doc.weeks) {
+      const exercise = week.days[0].exercises[0];
+      exercise.trainingMax = 125;
+      exercise.rule = { version: 1, condition: { type: "sbs_reps" },
+        action: { variable: "trainingMax", unit: f.doc.unit, operation: "percent", amount: 0, rounding: { mode: "nearest", quantum: 2.5 }, timing: "per_exposure" } };
+      exercise.sets.forEach(set => { set.loadMode = "percent"; set.load = 71; });
+      exercise.sets[exercise.sets.length - 1].role = "amrap";
+    }
+    repository.saveEditorDraft({ userId, id: f.draftId, expectedRevision: 2, document: f.doc });
+    const { preview } = apply({ ...f.input, expectedDraftRevision: 3 });
+    expect(preview.affected[0].after[0]).toMatchObject({ calculated_weight: 92.5, training_max: 128.75 });
+    const revised = prescribed(f.rows()[0])[0];
+    expect(revised.stable_key).not.toBe(key);
+    expect(revised.calculated_weight).toBe(92.5);
+    expect(execution.resolveEditorPrescription(revised, f.activation.runId).calculated_weight).toBe(92.5);
+    expect(db.prepare("SELECT expected_max FROM program_run_expected_maxes WHERE program_run_id=? AND shared_exercise_key=?")
+      .get(f.activation.runId, revised.stable_key)).toEqual({ expected_max: 128.75 });
+  });
+
   it("previews and applies one occurrence without changing its dates or logical identity", () => {
     const f = fixture(); const before = f.rows();
     const preview = changes.previewActiveEditorChanges(f.input);

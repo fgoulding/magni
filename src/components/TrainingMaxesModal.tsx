@@ -55,8 +55,8 @@ export function TrainingMaxesModal({ maxes }: { maxes: readonly LatestTrainingMa
                     <li key={max.name} className="flex items-center justify-between gap-3 py-2.5">
                       <span className="min-w-0 truncate font-semibold">{max.name}</span>
                       <span className="shrink-0 font-display text-lg tracking-tight">
-                        {max.trainingMax}
-                        <span className="ml-0.5 text-xs font-semibold text-faint">lb</span>
+                        {Number(max.trainingMax.toFixed(2))}
+                        <span className="ml-0.5 text-xs font-semibold text-muted">{max.unit ?? "lb"}</span>
                       </span>
                     </li>
                   ))}

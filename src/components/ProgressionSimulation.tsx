@@ -10,7 +10,7 @@ const inputClass = "touch-target min-w-0 w-full rounded-xl border border-line bg
 const buttonClass = "touch-target rounded-xl border border-line bg-surface px-3 py-2 text-sm font-semibold active:bg-surface-muted disabled:opacity-50";
 const fieldClass = "flex min-w-0 flex-col gap-1 text-sm font-semibold";
 const MAX_TRIALS = 8;
-type Trial = { id: string; week: string; status: ProgressionInput["status"]; isDeload: boolean; reps: Record<string, string> };
+type Trial = { lastWeight?: string; id: string; week: string; status: ProgressionInput["status"]; isDeload: boolean; reps: Record<string, string> };
 type SimulationProps = { rule: ProgressionRuleV1 | null; sets: ProgramSetV1[]; state: ProgressionState; initialReps: number; unit: "lb" | "kg"; week: number; isDeload: boolean };
 
 export function ProgressionSimulation({ rule, sets, state, initialReps, unit, week, isDeload }: SimulationProps) {
@@ -23,6 +23,7 @@ export function ProgressionSimulation({ rule, sets, state, initialReps, unit, we
   }
   const [trials, setTrials] = useState<Trial[]>(() => [newTrial(state, week, isDeload)]);
   const [priorFailures, setPriorFailures] = useState(String(state.consecutiveFailures));
+  const finalWork = sets.filter(set => set.role !== "warmup").at(-1);
   const invalidRule = validateProgressionRule(rule).length > 0;
   let results: ProgressionSimulationResult[] = [];
   let simulationError = "";
@@ -31,7 +32,10 @@ export function ProgressionSimulation({ rule, sets, state, initialReps, unit, we
     try {
       results = simulateProgressionSequence({
         rule, sets, state: { ...state, consecutiveFailures: Number(priorFailures) }, initialReps,
-        steps: trials.map(trial => ({ week: Number(trial.week), status: trial.status, isDeload: trial.isDeload, actualReps: Object.fromEntries(sets.map(set => [set.id, trial.reps[set.id] === "" || trial.reps[set.id] === undefined ? null : Number(trial.reps[set.id])])) })),
+        steps: trials.map(trial => ({
+          actualWeights: rule?.condition.type === "carry_load" && finalWork && trial.lastWeight
+            ? { [finalWork.id]: Number(trial.lastWeight) } : undefined,
+          week: Number(trial.week), status: trial.status, isDeload: trial.isDeload, actualReps: Object.fromEntries(sets.map(set => [set.id, trial.reps[set.id] === "" || trial.reps[set.id] === undefined ? null : Number(trial.reps[set.id])])) })),
       });
       if (results[0]) scenarios = previewProgressionScenarios(results[0].input);
     } catch (error) {
@@ -69,6 +73,13 @@ export function ProgressionSimulation({ rule, sets, state, initialReps, unit, we
           const target = preview?.prescription.find(item => item.setId === set.id);
           return <label key={set.id} className={fieldClass}>Set {setIndex + 1} reps<input aria-label={index === 0 ? `Set ${setIndex + 1} reps` : `Workout ${number}, set ${setIndex + 1} reps`} className={inputClass} type="number" min="0" inputMode="numeric" placeholder="Unlogged" disabled={trial.status === "skipped"} value={trial.reps[set.id] ?? ""} onChange={event => editTrial(trial.id, { reps: { ...trial.reps, [set.id]: event.target.value } })} />{target ? <span className="text-xs font-normal leading-5 text-muted">Target {target.repMin === target.repMax ? target.repMin : `${target.repMin}–${target.repMax}`} reps · {set.loadMode === "bodyweight" ? "Bodyweight" : `${set.loadMode === "added" ? "Bodyweight + " : ""}${target.weight} ${unit}`}</span> : null}</label>;
         })}</div>
+        {rule?.condition.type === "carry_load" && finalWork && (
+          <label className={fieldClass}>Final working weight ({unit})
+            <input type="number" min="0" step="any" inputMode="decimal" className={inputClass}
+              disabled={trial.status === "skipped"} placeholder={String(preview?.input.state.load ?? state.load)}
+              value={trial.lastWeight ?? ""} onChange={e => editTrial(trial.id, { lastWeight: e.target.value })} />
+          </label>
+        )}
         {preview ? <div className="rounded-xl bg-surface-muted p-3">
           <div className="flex flex-wrap items-center justify-between gap-2"><span className={`rounded-full px-2 py-1 text-xs font-semibold ${preview.result.outcome === "advance" ? "bg-success-soft text-success-ink" : preview.result.outcome === "reset" ? "bg-warn-soft text-warn-ink" : "bg-surface text-muted"}`}>{preview.result.outcome === "advance" ? "Advance" : preview.result.outcome === "reset" ? "Reset" : "Hold"}</span><span className="text-xs text-muted">{variableLabel}</span></div>
           <p className="display mt-2 break-words text-2xl">{preview.input.state[variable]} {valueUnit} → {preview.result.nextState[variable]} {valueUnit}</p>

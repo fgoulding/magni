@@ -37,7 +37,7 @@ function requireWorkout(userId: number, sessionId: number, active = false): Work
 function revisionMatches(session: WorkoutSession, revision?: number): void {
   if (revision !== undefined && (!Number.isInteger(revision) || revision !== session.revision)) throw new WorkoutError(409, "This workout changed in another tab or device. Reload the saved workout before editing.");
 }
-function mutation<T>(userId: number, key: string | undefined, body: unknown, run: () => T): T {
+export function mutation<T>(userId: number, key: string | undefined, body: unknown, run: () => T): T {
   if (key !== undefined && (typeof key !== "string" || key.length < 8 || key.length > 120)) throw new WorkoutError(400, "Use a valid retry key.");
   const hash = createHash("sha256").update(JSON.stringify(body, (_key, value) => value && typeof value === "object" && !Array.isArray(value)
     ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]])) : value)).digest("hex");
@@ -195,13 +195,17 @@ export function updateQuickStructure(input: { userId: number; sessionId: number;
   });
 }
 
-export function saveActualSet(input: { userId: number; sessionId: number; setId: number; actualReps: number | null; actualWeight: number | null; notes?: string; expectedActual?: { reps: number | null; weight: number | null } }): HistorySet & { sessionRevision: number; sessionMetadata: Pick<WorkoutSession, "name" | "date" | "unit" | "revision"> } {
+export function saveActualSet(input: { userId: number; sessionId: number; setId: number; actualReps: number | null; actualWeight: number | null; notes?: string; expectedCalculatedWeight?: number; expectedActual?: { reps: number | null; weight: number | null } }): HistorySet & { sessionRevision: number; sessionMetadata: Pick<WorkoutSession, "name" | "date" | "unit" | "revision"> } {
   return db.transaction(() => {
     const session = requireWorkout(input.userId, input.sessionId, true);
     const set = session.sets.find((set) => set.id === input.setId);
     if (!set) throw new WorkoutError(404, "Set not found in this workout.");
     validateActual(input);
     const same = set.actual_reps === input.actualReps && set.actual_weight === input.actualWeight;
+    if (input.expectedCalculatedWeight !== undefined && !Number.isFinite(input.expectedCalculatedWeight)) throw new WorkoutError(400, "Provide the original target weight.");
+    if (!same && input.expectedCalculatedWeight !== undefined && input.expectedCalculatedWeight !== set.calculated_weight) {
+      throw new WorkoutError(409, "The target weight changed on another device. Review the new target or keep your edits.");
+    }
     if (input.expectedActual && !same && (input.expectedActual.reps !== set.actual_reps || input.expectedActual.weight !== set.actual_weight)) throw new WorkoutError(409, "This set changed in another tab or device. Reload saved values or explicitly keep your edits.");
     const notes = typeof input.notes === "string" ? input.notes.slice(0, 4000) : set.notes ?? "";
     if (!same || notes !== (set.notes ?? "")) {
@@ -267,18 +271,22 @@ export function previewCorrection(userId: number, sessionId: number, changes: Ac
   if (!Array.isArray(changes) || changes.length > 300 || changes.some((change) => !change || typeof change !== "object") || new Set(changes.map((change) => change.setId)).size !== changes.length) throw new WorkoutError(400, "Choose distinct sets from this workout.");
   // Explain the complete currently corrected workout, retaining the original
   // recorded rule/state while applying this edit on top of previous corrections.
-  const replacements = new Map<string, number | null>();
-  for (const set of session.sets) if (set.editor_json) replacements.set(JSON.parse(set.editor_json).set.id, set.actual_reps);
+  const replacements = new Map<string, Pick<ActualChange, "actualReps" | "actualWeight">>();
+  for (const set of session.sets) if (set.editor_json) replacements.set(JSON.parse(set.editor_json).set.id, { actualReps: set.actual_reps, actualWeight: set.actual_weight });
   for (const change of changes) {
     validateActual(change);
     const set = session.sets.find((set) => set.id === change.setId);
     if (!set) throw new WorkoutError(400, "Choose sets from this workout.");
-    if (set.editor_json) replacements.set(JSON.parse(set.editor_json).set.id, change.actualReps);
+    if (set.editor_json) replacements.set(JSON.parse(set.editor_json).set.id, change);
   }
   const recorded = db.prepare("SELECT decision_json FROM program_editor_progression_events WHERE session_id=?").get(sessionId) as { decision_json: string } | undefined;
   const decisions = recorded ? JSON.parse(recorded.decision_json) as EditorCompletionDecision[] : [];
   const comparisons = decisions.map((decision) => {
-    const sets = decision.input.sets.map((set) => replacements.has(set.id) ? { ...set, actualReps: replacements.get(set.id)! } : set);
+    const sets = decision.input.sets.map((set) => {
+      const correction = replacements.get(set.id);
+      if (!correction) return set;
+      return { ...set, actualReps: correction.actualReps, ...("actualWeight" in set ? { actualWeight: correction.actualWeight } : {}) };
+    });
     const corrected = evaluateProgression({ ...decision.input, state: decision.beforeState, sets, status: sets.some((set) => set.role !== "warmup" && set.actualReps === null) ? "partial" : "completed" });
     return { exercise: decision.exerciseName, previous: decision.result.explanation, corrected: corrected.explanation, hypothetical: true as const };
   });

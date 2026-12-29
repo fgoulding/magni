@@ -1,4 +1,4 @@
-import type { DocumentIssue, ProgramDocumentV1, ProgramSetV1 } from "./document";
+import { weightRuleSetIssue, type DocumentIssue, type ProgramDocumentV1, type ProgramSetV1 } from "./document";
 import { evaluateProgression, validateProgressionRule, type ProgressionInput, type ProgressionResult, type ProgressionRuleV1, type ProgressionState } from "./progression";
 import { resolveEditorSetPrescription } from "./prescription";
 
@@ -21,6 +21,8 @@ export type ProgressionRuleCopyPreview = { sourceExerciseId: string; groups: Pro
 export type ProgressionSimulationStep = {
   week: number; status: ProgressionInput["status"]; isDeload?: boolean;
   actualReps: Record<string, number | null>;
+  /** Omitted weights use the resolved prescription. An explicit null means unlogged. */
+  actualWeights?: Record<string, number | null>;
 };
 export type ProgressionSimulationInput = {
   rule: ProgressionRuleV1 | null; sets: readonly ProgramSetV1[]; state: ProgressionState;
@@ -115,6 +117,11 @@ function planRuleCopy(document: ProgramDocumentV1, sourceExerciseId: string, tar
   for (const { exercise, appearance } of rows) {
     if (!keys.has(exercise.progressionKey)) continue;
     const rule = structuredClone(source.rule);
+    const setIssue = weightRuleSetIssue(rule, exercise.sets, document.weeks[appearance.weekIndex].deload);
+    if (setIssue) {
+      issues.push({ path: `${appearance.path}.sets`, message: `${appearance.weekName} / ${appearance.dayName} / ${appearance.exerciseName}. ${setIssue}` });
+      continue;
+    }
     if (rule?.condition.type === "designated_set") {
       const target = exercise.sets.filter(set => set.role === designated!.role)[ordinal];
       if (!target) {
@@ -158,11 +165,19 @@ export function simulateProgressionSequence({ rule, sets, state, initialReps, st
   let currentState = structuredClone(state);
   return steps.map((step, index) => {
     try {
-      if (Object.keys(step.actualReps).some(id => !setIds.has(id))) throw new Error("A result refers to a set that is no longer in this exercise.");
+      if ([...Object.keys(step.actualReps), ...Object.keys(step.actualWeights ?? {})].some(id => !setIds.has(id))) throw new Error("A result refers to a set that is no longer in this exercise.");
       const prescription = sets.map(set => ({ setId: set.id, ...resolveEditorSetPrescription({ set, rule, state: currentState, initialReps: baseline }) }));
       const input: ProgressionInput = {
         rule: structuredClone(rule), state: structuredClone(currentState), week: step.week, status: step.status, isDeload: step.isDeload,
-        sets: sets.map((set, setIndex) => ({ id: set.id, role: set.role, repMin: prescription[setIndex].repMin, repMax: prescription[setIndex].repMax, actualReps: step.actualReps[set.id] ?? null })),
+        sets: sets.map((set, setIndex) => {
+          const { repMin, repMax, weight } = prescription[setIndex];
+          const actualReps = step.actualReps[set.id] ?? null;
+          const result = { id: set.id, role: set.role, repMin, repMax, actualReps };
+          if (rule?.condition.type !== "sbs_reps" && rule?.condition.type !== "carry_load") return result;
+          const override = step.actualWeights?.[set.id];
+          const actualWeight = actualReps === null ? null : override === undefined ? weight : override;
+          return { ...result, prescribedWeight: weight, actualWeight };
+        }),
       };
       const result = evaluateProgression(input);
       currentState = structuredClone(result.nextState);

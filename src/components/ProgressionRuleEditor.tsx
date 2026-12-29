@@ -59,6 +59,13 @@ function ConfiguredRuleEditor({ rule, onChange, sets, state, initialReps, unit, 
         </div>
       </details>
 
+      {rule?.condition.type === "sbs_reps" || rule?.condition.type === "carry_load" ? (
+        <div className={groupClass}>
+          <h3 className="display text-xl">{rule.condition.type === "sbs_reps" ? "SBS rep-out" : "Remember working weight"}</h3>
+          <p className="text-sm leading-6 text-muted">{explanation}</p>
+          <button type="button" className={buttonClass} onClick={() => onChange(null)}>Switch to manual progression</button>
+        </div>
+      ) : <>
       <fieldset className={groupClass}>
         <legend className="display px-1 text-xl">When</legend>
         <label className={fieldClass}>Progression condition<select className={inputClass} value={rule?.condition.type ?? "manual"} onChange={event => {
@@ -122,8 +129,9 @@ function ConfiguredRuleEditor({ rule, onChange, sets, state, initialReps, unit, 
           </> : null}
         </fieldset>
       </> : null}
+      </>}
       {errors.length ? <div role="alert" className="rounded-xl border border-danger-line bg-danger-soft p-3"><p className="text-sm font-semibold text-danger-ink">Check the rule fields before previewing.</p>{errors.map(error => <p key={error} className="mt-1 break-words text-sm text-danger-ink">{error}</p>)}</div> : null}
-      {explanation ? <details className="rounded-xl bg-surface-muted p-3"><summary className="touch-target cursor-pointer text-sm font-semibold">Full rule explanation</summary><p className="mt-2 text-sm leading-6 text-muted">{explanation}</p></details> : null}
+      {explanation && rule?.condition.type !== "carry_load" && rule?.condition.type !== "sbs_reps" ? <details className="rounded-xl bg-surface-muted p-3"><summary className="touch-target cursor-pointer text-sm font-semibold">Full rule explanation</summary><p className="mt-2 text-sm leading-6 text-muted">{explanation}</p></details> : null}
     </div>
     <ProgressionSimulation rule={rule} sets={sets} state={state} initialReps={initialReps} unit={unit} week={week} isDeload={isDeload} />
   </section>;

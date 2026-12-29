@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 export function ProgramActiveToggle({
@@ -9,22 +10,27 @@ export function ProgramActiveToggle({
 }: {
   programId: number;
   isActive: boolean;
-  variant?: "switch" | "badge";
+  variant?: "switch" | "badge" | "resume";
 }) {
+  const router = useRouter();
+  const [failed, setFailed] = useState(false);
   const [active, setActive] = useState(isActive);
   const [toggling, setToggling] = useState(false);
 
   async function toggle() {
     setToggling(true);
+    setFailed(false);
     try {
       const response = await fetch(`/api/programs/${programId}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ isActive: !active }),
       });
-      if (response.ok) {
-        setActive(!active);
-      }
+      if (!response.ok) throw new Error("Program status update failed");
+      setActive(!active);
+      if (variant === "resume") router.refresh();
+    } catch {
+      setFailed(true);
     } finally {
       setToggling(false);
     }
@@ -43,6 +49,18 @@ export function ProgramActiveToggle({
         />
         {active ? "Active" : "Inactive"}
       </span>
+    );
+  }
+
+  if (variant === "resume") {
+    return (
+      <div>
+        <button type="button" disabled={toggling || active} onClick={toggle}
+          className="touch-target rounded-xl border border-brand-line bg-brand-soft px-3 text-sm font-semibold text-brand-strong">
+          {active ? "Resumed" : toggling ? "Resuming…" : "Resume program"}
+        </button>
+        {failed && <p role="alert" className="mt-1 text-sm text-danger-ink">Could not resume. Try again.</p>}
+      </div>
     );
   }
 
@@ -68,7 +86,7 @@ export function ProgramActiveToggle({
           }`}
         />
       </span>
-      {active ? "Tracking" : "Stopped"}
+      {failed ? "Try again" : active ? "Tracking" : "Stopped"}
     </button>
   );
 }

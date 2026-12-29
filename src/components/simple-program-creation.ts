@@ -10,7 +10,7 @@ export type ProgramCreationAttempt = {
 };
 
 export class ProgramCreationHttpError extends Error {
-  constructor(message: string, public status: number) { super(message); }
+  constructor(message: string, public status: number, public code?: string) { super(message); }
 }
 
 function stableJson(value: unknown): string {
@@ -23,7 +23,7 @@ async function request(url: string, method?: "PUT" | "POST", body?: unknown) {
     method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   } : { cache: "no-store" });
   const result = await response.json();
-  if (!response.ok) throw new ProgramCreationHttpError(result.error ?? "Could not finish creating this program.", response.status);
+  if (!response.ok) throw new ProgramCreationHttpError(result.error ?? "Could not finish creating this program.", response.status, result.code);
   return result;
 }
 

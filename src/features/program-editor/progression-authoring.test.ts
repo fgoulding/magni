@@ -45,6 +45,26 @@ describe("progression rule presets", () => {
 });
 
 describe("copying rule configuration without linking progression", () => {
+  it("checks every appearance before copying a weight-aware rule", () => {
+    const { document, source, target, repeated } = fixture();
+    source.rule = { version: 1, condition: { type: "carry_load" },
+      action: { variable: "load", operation: "add", amount: 0, unit: "lb", timing: "per_exposure", rounding: { mode: "nearest", quantum: 2.5 } } };
+    repeated.sets[0].loadMode = "fixed";
+    expect(() => copyProgressionRule(document, source.id, [target.progressionKey])).toThrow(/working load/);
+    source.rule.condition = { type: "sbs_reps" };
+    source.rule.action = { ...source.rule.action, variable: "trainingMax", operation: "percent" };
+    for (const lift of [source, target, repeated]) {
+      lift.sets.forEach(set => { set.loadMode = "percent"; set.load = 70; });
+      lift.sets[2].role = "amrap";
+    }
+    document.weeks[1].deload = true;
+    expect(previewProgressionRuleCopy(document, source.id, [target.progressionKey]).issues).toEqual([
+      expect.objectContaining({ path: "weeks.1.days.0.exercises.0.sets" }),
+    ]);
+    repeated.sets[2].role = "work";
+    expect(previewProgressionRuleCopy(document, source.id, [target.progressionKey]).issues).toEqual([]);
+  });
+
   it("lists every appearance and copies only the rule to the full selected group", () => {
     const { document, source, target, repeated } = fixture();
     const before = structuredClone(document);
@@ -119,6 +139,34 @@ describe("copying rule configuration without linking progression", () => {
 });
 
 describe("sequential hypothetical progression", () => {
+  it("uses resolved bar weights unless the simulated result overrides them", () => {
+    const set = { ...createSet(), loadMode: "percent" as const, load: 71, role: "amrap" as const };
+    const rule: ProgressionRuleV1 = { version: 1, condition: { type: "sbs_reps" },
+      action: { variable: "trainingMax", operation: "percent", amount: 0, unit: "lb", timing: "per_exposure", rounding: { mode: "nearest", quantum: 2.5 } } };
+    const actualReps = { [set.id]: 17 };
+    const results = simulateProgressionSequence({ rule, sets: [set], state: state(), steps: [
+      { week: 1, status: "completed", actualReps },
+      { week: 2, status: "completed", actualReps, actualWeights: { [set.id]: 65 } },
+    ] });
+    expect(results.map(row => row.prescription[0].weight)).toEqual([70, 72.5]);
+    expect(results.map(row => row.result.nextState.trainingMax)).toEqual([103, 103]);
+    expect(results[1].result.reason).toBe("adjusted_load");
+  });
+
+  it("prescribes the simulated accessory weight next time and treats explicit null as unlogged", () => {
+    const set = createSet();
+    const rule: ProgressionRuleV1 = { version: 1, condition: { type: "carry_load" },
+      action: { variable: "load", operation: "add", amount: 0, unit: "kg", timing: "per_exposure", rounding: { mode: "nearest", quantum: 2.5 } } };
+    const actualReps = { [set.id]: 10 };
+    const results = simulateProgressionSequence({ rule, sets: [set], state: state(), steps: [
+      { week: 1, status: "completed", actualReps, actualWeights: { [set.id]: 37.5 } },
+      { week: 2, status: "completed", actualReps },
+      { week: 3, status: "completed", actualReps, actualWeights: { [set.id]: null } },
+    ] });
+    expect(results.map(row => row.prescription[0].weight)).toEqual([40, 37.5, 37.5]);
+    expect(results.map(row => row.result.reason)).toEqual(["carry_load", "carry_load", "partial"]);
+  });
+
   it("holds manual state and keeps within-range outcomes distinct from a missed target", () => {
     const sets = [createSet()];
     const steps = [{ week: 1, status: "completed" as const, actualReps: { [sets[0].id]: 10 } }];

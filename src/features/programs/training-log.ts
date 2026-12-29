@@ -1,3 +1,5 @@
+import { revisedSbsLifts } from "@/features/sbs/revisions";
+import { SBS_PREFIX } from "@/features/sbs/identity";
 import { db } from "@/lib/db";
 
 export type UserTrainingHistoryRow = Readonly<{
@@ -43,7 +45,7 @@ export function getUserTrainingHistory(
     .all(userId, limit) as UserTrainingHistoryRow[];
 }
 
-export type LatestTrainingMax = Readonly<{ name: string; trainingMax: number }>;
+export type LatestTrainingMax = Readonly<{ name: string; trainingMax: number; unit?: "kg" | "lb" }>;
 
 /**
  * Latest training max per exercise name across all of a user's runs. Lifts are
@@ -52,26 +54,41 @@ export type LatestTrainingMax = Readonly<{ name: string; trainingMax: number }>;
  * Maxes view and the carry-over of maxes into a newly created program.
  */
 export function getLatestTrainingMaxes(userId: number): LatestTrainingMax[] {
-  return db
+  const rows = db
     .prepare(
       `
-        SELECT name, training_max AS trainingMax
+        SELECT name, training_max AS trainingMax, unit, runId, stableKey
         FROM (
           SELECT
-            pde.name AS name,
-            prx.expected_max AS training_max,
+            pde.name AS name, pr.id AS runId, prx.shared_exercise_key AS stableKey,
+            COALESCE(json_extract(state.state_json, '$.trainingMax'), prx.expected_max) AS training_max,
+            json_extract(v.document_json, '$.unit') AS unit,
             ROW_NUMBER() OVER (
               PARTITION BY LOWER(TRIM(pde.name))
               ORDER BY prx.updated_at DESC, prx.program_run_id DESC
             ) AS rn
           FROM program_run_expected_maxes prx
           JOIN program_runs pr ON pr.id = prx.program_run_id
-          JOIN program_definition_exercises pde ON pde.stable_key = prx.shared_exercise_key
-          WHERE pr.user_id = ? AND pde.archived_at IS NULL
+          JOIN program_definition_days d ON d.program_definition_id = pr.program_definition_id
+          JOIN program_definition_exercises pde ON pde.program_definition_day_id = d.id
+            AND pde.stable_key = prx.shared_exercise_key
+          LEFT JOIN program_editor_versions v ON v.id = pr.editor_version_id AND v.user_id = pr.user_id
+          LEFT JOIN program_editor_progression_state state ON state.run_id = pr.id AND state.progression_key = prx.shared_exercise_key
+          WHERE pr.user_id = ? AND pde.archived_at IS NULL AND d.archived_at IS NULL
+            AND (pr.editor_version_id IS NULL OR json_extract(state.state_json, '$.trainingMax') > 0)
         )
         WHERE rn = 1
         ORDER BY name COLLATE NOCASE
       `,
     )
-    .all(userId) as LatestTrainingMax[];
+    .all(userId) as (LatestTrainingMax & { runId: number; stableKey: string })[];
+  const revisions = new Map<number, ReturnType<typeof revisedSbsLifts>>();
+  return rows.map(({ name, trainingMax, unit, runId, stableKey }) => {
+    if (stableKey.startsWith(SBS_PREFIX)) {
+      if (!revisions.has(runId)) revisions.set(runId, revisedSbsLifts(userId, runId));
+      const latest = revisions.get(runId)!.get(stableKey);
+      if (latest) { trainingMax = latest.state.trainingMax; unit = latest.unit; }
+    }
+    return unit === "kg" ? { name, trainingMax, unit } : { name, trainingMax };
+  });
 }

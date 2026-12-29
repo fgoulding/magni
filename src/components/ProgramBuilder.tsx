@@ -36,6 +36,8 @@ function progressionSummary(exercise: ProgramExerciseV1) {
   const rule = exercise.rule;
   if (!rule || validateProgressionRule(rule).length) return "";
   const { action, condition } = rule;
+  if (condition.type === "sbs_reps") return "SBS rep-out adjusts the training max after a complete lift.";
+  if (condition.type === "carry_load") return "Remember the last working weight.";
   const variable = action.variable === "trainingMax" ? "training max" : action.variable;
   const amount = `${action.amount >= 0 ? "+" : ""}${action.amount}${action.operation === "percent" ? "%" : ` ${action.unit}`}`;
   const when = condition.type === "designated_set" ? `after set ${exercise.sets.findIndex(set => set.id === condition.setId) + 1} reaches ${condition.targetReps} reps`

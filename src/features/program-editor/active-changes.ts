@@ -5,6 +5,7 @@ import { getBlockRange } from "./operations";
 import { EditorRepositoryError, getEditorDraft, saveEditorDraft, type EditorPrescriptionSet } from "./repository";
 import { evaluateProgression, type ProgressionState } from "./progression";
 import { resolveEditorPrescription } from "./execution";
+import { resolveEditorSetPrescription } from "./prescription";
 
 export type ActiveEditorChangeInput = {
   userId: number; programId: number; draftId: string; expectedDraftRevision: number;
@@ -118,19 +119,18 @@ function prepare(input: ActiveEditorChangeInput) {
       const progressionKey = separated ? `revision:${nextRevision}:${hash([input.progressionState === "use_draft" ? "draft" : metadata?.progressionKey ?? exercise.progressionKey, exercise.progressionKey]).slice(0, 24)}` : metadata!.progressionKey;
       const afterState = input.progressionState === "use_draft" || !metadata ? initialState(exercise) : beforeState;
       evaluateProgression({ rule: null, state: afterState, sets: [], week: row.week_number, status: "completed" });
+      if (exercise.rule?.condition.type === "sbs_reps" && afterState.trainingMax <= 0) fail("SBS requires a positive training max. Use the draft starting values for this change.");
       stateChanges.set(progressionKey, { progressionKey, exerciseName: exercise.name, beforeState, afterState, separated });
+      const initialReps = input.progressionState === "use_draft" ? afterState.reps : metadata?.initialReps ?? initialState(exercise).reps;
       return exercise.sets.map((set, index) => {
-        const repsDelta = exercise.rule?.action.variable === "reps" ? afterState.reps - (input.progressionState === "use_draft" ? initialState(exercise).reps : metadata?.initialReps ?? initialState(exercise).reps) : 0;
-        const reps = Math.max(1, set.repMin + (set.role === "warmup" ? 0 : repsDelta));
-        const maximum = Math.max(reps, set.repMax + (set.role === "warmup" ? 0 : repsDelta));
-        const load = Number((set.loadMode === "working" ? afterState.load : set.loadMode === "percent" ? afterState.trainingMax * set.load / 100 : set.loadMode === "bodyweight" ? 0 : set.load).toPrecision(15));
+        const { repMin: reps, repMax: maximum, weight: load } = resolveEditorSetPrescription({ set, rule: exercise.rule, state: afterState, initialReps });
         return { week_setting_id: 0, legacy_week_setting_id: 0, exercise_id: 0, stable_key: progressionKey,
           exercise_name: exercise.name, category: "main", progression_type: set.loadMode === "bodyweight" || set.loadMode === "added" ? "bodyweight" : "custom",
           superset_group: exercise.supersetGroup || null, week_number: row.week_number, set_number: index + 1,
           intensity_pct: 0, reps, sets: 1, rep_out_target: maximum, weight: load, training_max: afterState.trainingMax, calculated_weight: load,
           editor: { exerciseId: exercise.id, historyKey: exercise.historyKey ?? exercise.id, progressionKey, definitionProgressionKey: exercise.progressionKey, baseLoad: exercise.baseLoad, trainingMax: exercise.trainingMax,
             rule: exercise.rule, set, unit: draft.document.unit, deload: week.deload, versionId: ctx.version.id, revisionId: nextRevision,
-            initialReps: input.progressionState === "use_draft" ? initialState(exercise).reps : metadata?.initialReps ?? initialState(exercise).reps, prescribedState: afterState },
+            initialReps, prescribedState: afterState },
         } satisfies EditorPrescriptionSet;
       });
     });
@@ -174,6 +174,10 @@ export function applyActiveEditorChanges(input: ActiveEditorChangeInput & { expe
         let ids = exerciseIds.get(set.editor.exerciseId);
         if (!ids) {
           const compatibilityMax = set.training_max > 0 ? set.training_max : 1;
+          if (set.editor.rule?.condition.type === "sbs_reps") {
+            db.prepare("INSERT OR IGNORE INTO program_run_expected_maxes(program_run_id,shared_exercise_key,expected_max) VALUES (?,?,?)")
+              .run(plan.ctx.version.run_id, set.stable_key, set.training_max);
+          }
           const definition = Number(db.prepare("INSERT INTO program_definition_exercises(program_definition_day_id,name,category,progression_type,sort_order,stable_key,superset_group,archived_at) VALUES (?,?,'main',?,?,?,?,datetime('now'))")
             .run(row.definition_day_id, set.exercise_name, set.progression_type, index, set.stable_key, set.superset_group).lastInsertRowid);
           const legacy = Number(db.prepare("INSERT INTO exercises(day_id,name,training_max,category,progression_type,auto_progression_enabled,sort_order,shared_exercise_key,superset_group,archived_at) VALUES (?,?,?,'main',?,0,?,?,?,datetime('now'))")

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { SBS_PREFIX } from "@/features/sbs/identity";
 import { withWorkoutReturn } from "@/features/workouts/navigation";
 import { editorMetadata, isBodyweight, setUnit, type LastPerformance, type WorkoutGroup, type WorkoutSet } from "./workout-card-utils";
 import type { SupersetRound } from "./superset-rounds";
@@ -12,17 +13,29 @@ export function formatLastPerformance(last: LastPerformance): string {
 }
 
 export function workoutTarget(set: WorkoutSet, unit: "lb" | "kg", compact = false): string {
-  const spec = editorMetadata(set)?.set;
+  const editor = editorMetadata(set);
+  const spec = editor?.set;
   const role = spec?.role ?? (set.rep_out_target > set.reps ? "amrap" : "work");
   const roleLabel = { work: "Target", warmup: "Warm-up target", top: "Top-set target", backoff: "Back-off target", amrap: "AMRAP target" }[role];
   const range = set.reps === set.rep_out_target ? String(set.reps) : `${set.reps}–${set.rep_out_target}`;
   const rowUnit = setUnit(set, unit);
   const load = isBodyweight(set) ? `BW${set.calculated_weight > 0 ? ` +${set.calculated_weight} ${rowUnit}` : ""}`
-    : compact && spec?.loadMode === "working" && set.calculated_weight === 0 ? "" : `${set.calculated_weight} ${rowUnit}`;
+    : (compact || editor?.rule?.condition.type === "carry_load") && spec?.loadMode === "working" && set.calculated_weight === 0 ? "" : `${set.calculated_weight} ${rowUnit}`;
   return `${roleLabel} · ${range} reps${load ? ` · ${load}` : ""}`;
 }
 
 type DetailRow = { set: WorkoutSet; label: string };
+
+export function workoutCues(editor: ReturnType<typeof editorMetadata>) {
+  if (!editor?.set) return "";
+  const spec = editor.set;
+  const shortPlan = editor.historyKey?.startsWith(SBS_PREFIX);
+  return [
+    spec.effortKind !== "none" ? `${spec.effortKind.toUpperCase()} ${spec.effort}` : "",
+    spec.restSeconds || !shortPlan ? `Rest ${spec.restSeconds} s` : "",
+    spec.tempo ? `Tempo ${spec.tempo}` : "",
+  ].filter(Boolean).join(" · ");
+}
 
 /** Group by the same appearance used by rounds, never by display/history name. */
 function appearanceRows(group: WorkoutGroup, rounds: SupersetRound[] | null): DetailRow[][] {
@@ -75,10 +88,7 @@ export function WorkoutGroupDetails({ group, rounds, lastPerformance, returnTo, 
       {appearanceRows(group, rounds).map(rows => {
         const name = rows[0].set.exercise_name;
         const labels = rows.map(row => row.label).join(", ");
-        const metadata = sharedCues(rows, set => {
-          const spec = editorMetadata(set)?.set;
-          return spec ? [spec.effortKind !== "none" ? `${spec.effortKind.toUpperCase()} ${spec.effort}` : "", `Rest ${spec.restSeconds} s`, spec.tempo ? `Tempo ${spec.tempo}` : ""].filter(Boolean).join(" · ") : "";
-        });
+        const metadata = sharedCues(rows, set => workoutCues(editorMetadata(set)));
         const notes = sharedCues(rows, set => editorMetadata(set)?.set.notes ?? "");
         const previous = new Map<string, LastPerformance>();
         for (const row of rows) {

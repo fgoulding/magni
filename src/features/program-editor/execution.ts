@@ -23,7 +23,7 @@ type Session = {
 };
 type SetResult = {
   exercise_name: string; reps: number; rep_out_target: number;
-  actual_reps: number | null; editor_json: string;
+  actual_reps: number | null; actual_weight: number | null; calculated_weight: number; editor_json: string;
 };
 
 function executionError(message: string, code = "invalid_editor_execution", status = 409): never {
@@ -80,7 +80,7 @@ export function createEditorPrescriptionResolver(runId: number): (set: EditorPre
 
 function resolvePrescription(set: EditorPrescriptionSet, runId: number, stateFor: typeof readState): EditorPrescriptionSet {
   const metadata = readMetadata(JSON.stringify(set.editor));
-  const { state } = stateFor(runId, metadata);
+  const { state, revision } = stateFor(runId, metadata);
   let resolved: ReturnType<typeof resolveEditorSetPrescription>;
   try { resolved = resolveEditorSetPrescription({ ...metadata, state }); }
   catch (error) { executionError(error instanceof Error ? error.message : "The frozen prescription could not be resolved."); }
@@ -90,7 +90,8 @@ function resolvePrescription(set: EditorPrescriptionSet, runId: number, stateFor
   return {
     ...set, weight, calculated_weight: weight, training_max: state.trainingMax,
     reps: repMin, rep_out_target: repMax,
-    editor: { ...metadata, prescribedState: { ...state } },
+    editor: { ...metadata, prescribedState: { ...state },
+      ...(metadata.rule?.condition.type === "sbs_reps" ? { prescribedRevision: revision } : {}) },
   };
 }
 
@@ -104,7 +105,7 @@ function skippedPrescription(userId: number, session: Session): SetResult[] {
   return sets.filter((set) => set.editor).map((set) => {
     const resolved = resolveEditorPrescription(set, session.program_run_id!);
     return { exercise_name: resolved.exercise_name, reps: resolved.reps, rep_out_target: resolved.rep_out_target,
-      actual_reps: null, editor_json: JSON.stringify(resolved.editor) };
+      actual_reps: null, actual_weight: null, calculated_weight: resolved.calculated_weight, editor_json: JSON.stringify(resolved.editor) };
   });
 }
 
@@ -121,7 +122,7 @@ export function applyEditorCompletion(input: { userId: number; sessionId: number
     const prior = db.prepare("SELECT decision_json FROM program_editor_progression_events WHERE session_id = ? AND run_id = ?")
       .get(session.id, session.program_run_id) as { decision_json: string } | undefined;
     if (prior) return JSON.parse(prior.decision_json) as EditorCompletionDecision[];
-    let rows = db.prepare(`SELECT exercise_name, reps, rep_out_target, actual_reps, editor_json
+    let rows = db.prepare(`SELECT exercise_name, reps, rep_out_target, actual_reps, actual_weight, calculated_weight, editor_json
       FROM session_sets WHERE session_id = ? AND editor_json IS NOT NULL ORDER BY id`).all(session.id) as SetResult[];
     if (!rows.length) rows = skippedPrescription(input.userId, session);
     if (!rows.length) return [];
@@ -150,10 +151,20 @@ export function applyEditorCompletion(input: { userId: number; sessionId: number
     for (const [progressionKey, group] of grouped) {
       const metadata = group[0].metadata;
       const { state, revision } = readState(session.program_run_id, metadata);
+      const condition = metadata.rule?.condition.type;
       const evaluationInput: ProgressionInput = {
         rule: metadata.rule, state,
         sets: group.map(({ row, metadata }) => ({ id: metadata.set.id, role: metadata.set.role,
-          repMin: row.reps, repMax: row.rep_out_target, actualReps: row.actual_reps })),
+          repMin: row.reps, repMax: row.rep_out_target, actualReps: row.actual_reps,
+          ...(condition === "sbs_reps" || condition === "carry_load" ? { actualWeight: row.actual_weight } : {}),
+          ...(condition === "sbs_reps" ? {
+            prescribedWeight: row.calculated_weight,
+            // A manual max after the last saved set, even a change back to the
+            // original number, must hold without rewriting any performed row.
+            adjusted: !!metadata.adjustment || (metadata.prescribedRevision !== undefined && metadata.prescribedRevision !== revision)
+              || (!!metadata.prescribedState && metadata.prescribedState.trainingMax !== state.trainingMax),
+          } : {}),
+        })),
         status: session.status === "skipped" ? "skipped"
           : group.some(({ row, metadata }) => metadata.set.role !== "warmup" && row.actual_reps === null) ? "partial" : "completed",
         week: session.week_number, isDeload: metadata.deload,
@@ -164,6 +175,12 @@ export function applyEditorCompletion(input: { userId: number; sessionId: number
         const update = db.prepare(`UPDATE program_editor_progression_state SET state_json = ?, revision = revision + 1, updated_at = datetime('now')
           WHERE run_id = ? AND progression_key = ? AND revision = ?`).run(JSON.stringify(result.nextState), session.program_run_id, progressionKey, revision);
         if (!update.changes) executionError("Progression changed during completion. Retry this workout.", "progression_conflict");
+        if (condition === "sbs_reps") {
+          db.prepare(`INSERT INTO program_run_expected_maxes(program_run_id,shared_exercise_key,expected_max)
+            VALUES (?,?,?) ON CONFLICT(program_run_id,shared_exercise_key) DO UPDATE
+            SET expected_max=excluded.expected_max, updated_at=datetime('now')`)
+            .run(session.program_run_id, progressionKey, result.nextState.trainingMax);
+        }
       }
       const prescribedStates = [...new Map(group.filter(({ metadata }) => metadata.prescribedState)
         .map(({ metadata }) => [JSON.stringify(metadata.prescribedState), metadata.prescribedState!])).values()];
