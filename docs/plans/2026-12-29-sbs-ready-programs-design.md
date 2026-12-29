@@ -1,0 +1,11 @@
+# Ready programs and SBS Short
+
+The lifter approved a short list of ready plans, a one-screen review with three maxes and a schedule, and separate temporary and ongoing adjustments during training. Browsing creates nothing. Starting is explicit. Keep the desktop editor, file import and original systems accessible.
+
+The linked workbook is a custom three-day hybrid. Its Setup and Quick Setup tabs define three seven-week waves. The active v4 tab mixes last-set SBS progression with Madcow ramps and 100-rep finishers. The supplied Strength Reps to Failure instructions call for a fixed deload without a rep-out, even though the custom sheet still displays a target. Follow the written deload rule. Preserve existing programs and deploy the adaptation as a distinct plan. Never copy personal maxes or training logs into the product.
+
+Use five work sets of squat, bench or deadlift, then three rounds of a pair. Squat day adds Spoto press and one-arm dumbbell row, bench day adds B-stance dumbbell deadlift and pull-ups, deadlift day adds overhead press and Bulgarian split squat. Each day has eleven work sets. Use known working loads for assistance when available, learn from the first workout and offer no fictitious default max. Preserve earned training max precision, round only bar weights and adjust by the sheet's percentage bands. Deloads, skips, incomplete lifts and explicit temporary adjustments hold. Continue a completed block with its carried maxes and schedule, advancing the wave, with confirmation before any new schedule.
+
+Apply Today only to remaining unsaved work, with no lasting max effect. Change training max updates remaining sets and subsequent prescriptions for this lift. An explicit max wins over automatic progression for that session. Protect logged sets, frozen history, ownership, retry safety and conflicting edits. Use the same carried state for future prescriptions and the next cycle. Other 5/3/1 plans remain candidates after SBS validation.
+
+Baseline ea41f42 matches fetched origin/main. Reproduced with a disposable 393px WebKit account. Opening the bundled template created a draft on a 3,820px editor with no user edit. Original SBS setup exposed 14 inputs. Baseline captures are in .playwright/e2e-Sh110u/.
